@@ -25,10 +25,12 @@ usage() {
 }
 
 FORCE_CLEAN=0
+ONLY_SYSTEM=0
 _port_args=()
 for _port_arg in "$@"; do
     case "${_port_arg}" in
         --clean) FORCE_CLEAN=1 ;;
+        --system-only) ONLY_SYSTEM=1 ;;
         -h|--help) usage; exit 0 ;;
         --*) usage; printf 'Unknown option: %s\n' "${_port_arg}" >&2; exit 2 ;;
         *) _port_args+=("${_port_arg}") ;;
@@ -67,8 +69,15 @@ export PATH="${tools_dir}:${PORT_ROOT}/otatools/bin:${PATH}"
 source "${PORT_ROOT}/functions.sh" || exit 1
 
 PORT_LOG_FILE="${PORT_ROOT}/build/port.log"
+banner
 export PORT_LOG_FILE
 PORT_LOCK_DIR="${PORT_ROOT}/build/.port.lock"
+if [[ -d "${PORT_LOCK_DIR}" ]]; then
+    old_pid=$(cat "${PORT_LOCK_DIR}/pid" 2>/dev/null || true)
+    if [[ -n "${old_pid}" ]] && ! kill -0 "${old_pid}" 2>/dev/null; then
+        rm -rf -- "${PORT_LOCK_DIR}"
+    fi
+fi
 if ! mkdir "${PORT_LOCK_DIR}" 2>/dev/null; then
     error "已有另一个移植任务正在运行" "another port task is already running"
     exit 1
@@ -330,7 +339,7 @@ if [[ "${baserom_cache_hit}" == true ]]; then
     :
 elif [[ ${baserom_type} == 'payload' ]]; then
     blue "正在提取底包 [payload.bin]" "Extracting files from BASEROM [payload.bin]"   
-    payload-extract extract -o build/baserom/images/ "${baserom}" || {
+    payload-extract extract -o build/baserom/images/ -p vendor,my_product,system,odm,system_ext,product,my_manifest,my_stock "${baserom}" || {
         error "底包 payload 提取失败" "Failed to extract BASEROM payload"
         exit 1
     }
@@ -637,7 +646,9 @@ for image in vendor odm my_company my_preload system_dlkm vendor_dlkm my_enginee
 done
 
 if [ ! -d build/portrom/images/system_dlkm ];then
+    if [[ -z "${super_list}" || "${super_list}" == *"vendor"* ]]; then
         super_list="system system_ext vendor product my_product odm my_engineering my_stock my_heytap my_carrier my_region my_bigball my_manifest my_company my_preload"
+    fi
 fi
 # Extract the partitions list that need to pack into the super.img
 #super_list=$(sed '/^#/d;/^\//d;/overlay/d;/^$/d;/\^loop/d' build/portrom/images/vendor/etc/fstab.qcom \
@@ -866,13 +877,786 @@ else
 
 fi
 
-if [[ ! -f build/portrom/images/system/system/bin/app_process32 && -n "$vendor_cpu_abilist32" ]]; then
+if [[ ! -f build/portrom/images/system/system/bin/app_process32 ]]; then
+    if [[ -n "$vendor_cpu_abilist32" ]]; then
     blue "64bit only protrom detected. convert vendor to 64bit-only  "
     sed -i "s/ro.vendor.product.cpu.abilist=.*/ro.vendor.product.cpu.abilist=arm64-v8a/g" build/portrom/images/vendor/build.prop
     sed -i "s/ro.vendor.product.cpu.abilist32=.*/ro.vendor.product.cpu.abilist32=/g" build/portrom/images/vendor/build.prop
     sed -i "s/ro.zygote=.*/ro.zygote=zygote64/g" build/portrom/images/vendor/default.prop
-    #cp -rfv devices/32-libs/* build/portrom/images/
+    fi
+
+    # Supply the compatibility runtime without enabling a 32-bit app zygote.
+    compat32_zip="${work_dir}/devices/common/32bit-compatibility.zip"
+    if [[ -f "${compat32_zip}" ]]; then
+        blue "Extracting 32-bit compatibility runtime..."
+        unzip -tq "${compat32_zip}" >/dev/null || {
+            error "32-bit compatibility ZIP validation failed"
+            exit 1
+        }
+        rm -rf -- "${work_dir}/build/portrom/images/system/system/apex"
+        unzip -qo "${compat32_zip}" -d "${work_dir}/build/portrom/images/" || exit 1
+
+        # Some bundles store /apex symlinks as short text files. Only restore
+        # single absolute /apex paths; do not interpret arbitrary file contents.
+        for compat32_dir in system/system/bin system/system/lib; do
+            compat32_dir="${work_dir}/build/portrom/images/${compat32_dir}"
+            [[ -d "${compat32_dir}" ]] || continue
+            while IFS= read -r -d '' compat32_file; do
+                compat32_target=$(cat -- "${compat32_file}") || exit 1
+                if [[ "${compat32_target}" =~ ^/apex/[a-zA-Z0-9_./+-]+$ ]]; then
+                    ln -sf -- "${compat32_target}" "${compat32_file}" || exit 1
+                fi
+            done < <(find "${compat32_dir}" -maxdepth 1 -type f -size -100c -print0)
+        done
+        green "32-bit compatibility runtime and symlinks installed"
+        # Ensure 32-bit bionic libraries in system/lib are real libraries, not dangling apex symlinks
+        for bionic_lib in libc.so libm.so libdl.so libdl_android.so; do
+            if [[ -f "${work_dir}/build/portrom/images/system/system/lib/bootstrap/${bionic_lib}" ]]; then
+                rm -f "${work_dir}/build/portrom/images/system/system/lib/${bionic_lib}"
+                cp -a "${work_dir}/build/portrom/images/system/system/lib/bootstrap/${bionic_lib}" "${work_dir}/build/portrom/images/system/system/lib/${bionic_lib}"
+                chmod 644 "${work_dir}/build/portrom/images/system/system/lib/${bionic_lib}"
+            fi
+        done
+        chmod 755 "${work_dir}/build/portrom/images/system/system/bin/init" 2>/dev/null || true
+        chmod 755 "${work_dir}/build/portrom/images/system/system/bin/linker" 2>/dev/null || true
+        if [[ -f "${work_dir}/build/portrom/images/system/system/bin/bootstrap/linker" ]]; then
+            chmod 755 "${work_dir}/build/portrom/images/system/system/bin/bootstrap/linker" 2>/dev/null || true
+        fi
+        # Delete duplicate compressed extservices apex from donor (conflicts with 32-bit uncompressed version)
+        for dup_apex in com.google.android.extservices_tplus_compressed.apex com.google.android.extservices_compressed.apex com.google.android.extservices.capex; do
+            if [[ -f "${work_dir}/build/portrom/images/system/system/apex/${dup_apex}" ]]; then
+                rm -f "${work_dir}/build/portrom/images/system/system/apex/${dup_apex}"
+                blue "已删除冲突的重复 APEX: ${dup_apex}" "Removed conflicting duplicate APEX: ${dup_apex}"
+            fi
+        done
+
+        # Remove conflicting 32-bit framework boot image (Android 17 pure zygote64)
+        if [[ -d "${work_dir}/build/portrom/images/system/system/framework/arm" ]]; then
+            rm -rf "${work_dir}/build/portrom/images/system/system/framework/arm"
+            blue "已删除冲突的 32 位 framework: arm" "Removed conflicting 32-bit framework: arm"
+        fi
+
+    elif [[ -d "${work_dir}/devices/32-libs" ]]; then
+        cp -a "${work_dir}/devices/32-libs/." "${work_dir}/build/portrom/images/" || exit 1
+    else
+        yellow "32-bit compatibility assets missing; skipping runtime injection"
+    fi
 fi
+
+# Verify every classesN.dex in a jar has a header size ART accepts
+# (dex 035-040 -> 0x70, dex 041+ -> 0x78). A mismatch makes zygote abort -> bootloop.
+port_check_jar_dex() {
+python3 - "$1" <<'EOF_DEXCHK'
+import sys, zipfile, struct
+bad = 0
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for n in z.namelist():
+        if n.startswith("classes") and n.endswith(".dex"):
+            d = z.read(n)[:0x28]
+            v = int(d[4:7]); hs = struct.unpack("<I", d[0x24:0x28])[0]
+            ok = (v >= 41 and hs == 0x78) or (v <= 40 and hs == 0x70)
+            print(f"{sys.argv[1].split('/')[-1]}!{n}: dex {v:03d} header {hs:#x} {'OK' if ok else 'BROKEN'}")
+            bad |= (not ok)
+sys.exit(bad)
+EOF_DEXCHK
+}
+
+# Automated framework patches & DEX validation (PMS bypass, GraphicsEnvironment ANGLE, DC backlight, DEX header validator & zipalign)
+auto_fix_framework_and_dex() {
+    blue "正在运行自动框架修复及 DEX 头校验..." "Running automated framework patches and DEX header validator..."
+    python3 - "${work_dir}" << 'EOF_AUTOFIX'
+import os, sys, shutil, subprocess, zipfile, struct, re
+
+work_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+images_dir = os.path.join(work_dir, "build", "portrom", "images")
+if not os.path.isdir(images_dir):
+    sys.exit(0)
+
+tools_dir = os.path.join(work_dir, "bin", "apktool")
+baksmali = os.path.join(tools_dir, "baksmali-3.0.5.jar")
+if not os.path.isfile(baksmali):
+    baksmali = os.path.join(tools_dir, "baksmali.jar")
+smali = os.path.join(tools_dir, "smali-3.0.5.jar")
+if not os.path.isfile(smali):
+    smali = os.path.join(tools_dir, "smali.jar")
+
+zipalign = os.path.join(work_dir, "otatools", "bin", "zipalign")
+if not os.path.isfile(zipalign):
+    zipalign = "zipalign"
+
+def run_cmd(cmd, check=True):
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if check and res.returncode != 0:
+        print(f"[!] Command failed: {' '.join(cmd)}\n{res.stderr}")
+        raise RuntimeError(res.stderr)
+    return res
+
+def zipalign_jar(jar_path):
+    tmp = jar_path + ".aligned"
+    try:
+        run_cmd([zipalign, "-p", "-f", "4", jar_path, tmp], check=True)
+        shutil.move(tmp, jar_path)
+    except Exception as e:
+        if os.path.isfile(tmp): os.remove(tmp)
+
+def fix_dex_headers_in_jar(jar_path):
+    fixed = 0
+    tmp_jar = jar_path + ".headdir.tmp"
+    with zipfile.ZipFile(jar_path, "r") as zin:
+        items = zin.infolist()
+        dex_fixes = {}
+        for item in items:
+            if item.filename.startswith("classes") and item.filename.endswith(".dex"):
+                data = zin.read(item.filename)
+                if len(data) >= 0x28:
+                    v_str = data[4:7].decode("ascii", errors="ignore")
+                    v = int(v_str) if v_str.isdigit() else -1
+                    hs = struct.unpack("<I", data[0x24:0x28])[0]
+                    if (v >= 40 and hs == 0x70) or (v >= 41):
+                        b_data = bytearray(data)
+                        b_data[4:8] = b"039\x00"
+                        dex_fixes[item.filename] = bytes(b_data)
+                        fixed += 1
+                        print(f"[+] Fixed broken DEX header in {os.path.basename(jar_path)}!{item.filename}: dex {v} -> 039")
+        if dex_fixes:
+            with zipfile.ZipFile(tmp_jar, "w") as zout:
+                for item in items:
+                    if item.filename in dex_fixes:
+                        zout.writestr(item.filename, dex_fixes[item.filename], compress_type=zipfile.ZIP_STORED)
+                    else:
+                        c_type = zipfile.ZIP_STORED if item.filename.endswith(".dex") else item.compress_type
+                        zout.writestr(item.filename, zin.read(item.filename), compress_type=c_type)
+            shutil.move(tmp_jar, jar_path)
+    return fixed
+
+# 1. Patch services.jar (PMS bypass)
+services_jar = os.path.join(images_dir, "system", "system", "framework", "services.jar")
+if os.path.isfile(services_jar):
+    target_dex = None
+    with zipfile.ZipFile(services_jar, "r") as zf:
+        for f in zf.namelist():
+            if f.startswith("classes") and f.endswith(".dex"):
+                if b"ReconcilePackageUtils" in zf.read(f):
+                    target_dex = f
+                    break
+    if target_dex:
+        tmp_dir = "/tmp/services_patch_work"
+        if os.path.exists(tmp_dir): shutil.rmtree(tmp_dir)
+        os.makedirs(tmp_dir)
+        with zipfile.ZipFile(services_jar, "r") as zf:
+            zf.extract(target_dex, tmp_dir)
+        dex_file = os.path.join(tmp_dir, target_dex)
+        smali_out = os.path.join(tmp_dir, "smali")
+        run_cmd(["java", "-jar", baksmali, "dis", "--di", "false", dex_file, "-o", smali_out])
+        
+        pm_utils = os.path.join(smali_out, "com", "android", "server", "pm", "PackageManagerServiceUtils.smali")
+        if os.path.isfile(pm_utils):
+            with open(pm_utils, "r", encoding="utf-8") as f: code = f.read()
+            sig = ".method public static canJoinSharedUserId(Ljava/lang/String;Landroid/content/pm/SigningDetails;Lcom/android/server/pm/SharedUserSetting;I)Z"
+            idx = code.find(sig)
+            if idx != -1 and "# BYPASS_CAN_JOIN" not in code:
+                end_idx = code.find(".end method", idx) + len(".end method")
+                patched = f"{sig}\n    # BYPASS_CAN_JOIN\n    .registers 5\n\n    const/4 v0, 0x1\n\n    return v0\n.end method"
+                code = code[:idx] + patched + code[end_idx:]
+                with open(pm_utils, "w", encoding="utf-8") as f: f.write(code)
+                print("[+] canJoinSharedUserId patched to return true!")
+
+        rec_utils = os.path.join(smali_out, "com", "android", "server", "pm", "ReconcilePackageUtils.smali")
+        if os.path.isfile(rec_utils):
+            with open(rec_utils, "r", encoding="utf-8") as f: code = f.read()
+            m = re.search(r"(invoke-static\s*\{[^}]*\}, Lcom/android/server/pm/PackageManagerServiceUtils;->canJoinSharedUserId[^;]*;Z\s*move-result v\d+\s*)if-nez (v\d+),\s*(:cond_\w+)", code)
+            if m:
+                code = code[:m.start()] + m.group(1) + f"goto {m.group(3)}" + code[m.end():]
+                print(f"[+] ReconcilePackageUtils canJoinSharedUserId branch bypassed to {m.group(3)}")
+            code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+",
+                          r"\1goto :goto_3cf", code)
+            with open(rec_utils, "w", encoding="utf-8") as f: f.write(code)
+
+        new_dex = os.path.join(tmp_dir, "patched_" + target_dex)
+        run_cmd(["java", "-jar", smali, "a", "-a", "30", smali_out, "-o", new_dex])
+        tmp_jar = os.path.join(tmp_dir, "repacked.jar")
+        with zipfile.ZipFile(services_jar, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zout:
+            for item in zin.infolist():
+                if item.filename == target_dex:
+                    with open(new_dex, "rb") as df: zout.writestr(item.filename, df.read(), compress_type=zipfile.ZIP_STORED)
+                else:
+                    c_type = zipfile.ZIP_STORED if item.filename.endswith(".dex") else item.compress_type
+                    zout.writestr(item.filename, zin.read(item.filename), compress_type=c_type)
+        shutil.move(tmp_jar, services_jar)
+        fix_dex_headers_in_jar(services_jar)
+        zipalign_jar(services_jar)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print("[+] services.jar PMS patch complete!")
+
+# (GraphicsEnvironment ANGLE patch reverted; GPU drivers/vulkanLayer handled in my_product like BrinaOS)
+
+def patch_dex_container(target_path, marker_bytes, skip_marker_bytes, tmp_dir, patch_fn, sign_apk=False):
+    if not os.path.isfile(target_path):
+        return False
+    target_dex = None
+    with zipfile.ZipFile(target_path, "r") as zf:
+        for fname in zf.namelist():
+            if fname.startswith("classes") and fname.endswith(".dex"):
+                raw = zf.read(fname)
+                if skip_marker_bytes and skip_marker_bytes in raw:
+                    return False
+                if marker_bytes in raw:
+                    target_dex = fname
+                    break
+    if not target_dex:
+        return False
+    if os.path.exists(tmp_dir):
+        shutil.rmtree(tmp_dir)
+    os.makedirs(tmp_dir)
+    try:
+        with zipfile.ZipFile(target_path, "r") as zf:
+            zf.extract(target_dex, tmp_dir)
+        dex_file = os.path.join(tmp_dir, target_dex)
+        smali_out = os.path.join(tmp_dir, "smali")
+        run_cmd(["java", "-jar", baksmali, "dis", "--di", "false", dex_file, "-o", smali_out])
+        if not patch_fn(smali_out):
+            return False
+        new_dex = os.path.join(tmp_dir, "patched_" + target_dex)
+        run_cmd(["java", "-jar", smali, "a", "-a", "30", smali_out, "-o", new_dex])
+        tmp_zip = os.path.join(tmp_dir, "repacked.zip")
+        with zipfile.ZipFile(target_path, "r") as zin, zipfile.ZipFile(tmp_zip, "w") as zout:
+            for item in zin.infolist():
+                if sign_apk and item.filename.startswith("META-INF/") and (
+                    item.filename.endswith((".SF", ".RSA", ".DSA", ".EC")) or item.filename == "META-INF/MANIFEST.MF"
+                ):
+                    continue
+                if item.filename == target_dex:
+                    with open(new_dex, "rb") as df:
+                        zout.writestr(item.filename, df.read(), compress_type=zipfile.ZIP_STORED)
+                else:
+                    c_type = zipfile.ZIP_STORED if item.filename.endswith(".dex") else item.compress_type
+                    zout.writestr(item.filename, zin.read(item.filename), compress_type=c_type)
+        shutil.move(tmp_zip, target_path)
+        fix_dex_headers_in_jar(target_path)
+        zipalign_jar(target_path)
+        if sign_apk:
+            apksigner_jar = os.path.join(work_dir, "otatools", "framework", "apksigner.jar")
+            pk8 = os.path.join(work_dir, "otatools", "key", "testkey.pk8")
+            pem = os.path.join(work_dir, "otatools", "key", "testkey.x509.pem")
+            if all(os.path.isfile(p) for p in (apksigner_jar, pk8, pem)):
+                signed_zip = target_path + ".signed"
+                run_cmd(["java", "-jar", apksigner_jar, "sign", "--key", pk8, "--cert", pem, "--out", signed_zip, target_path])
+                shutil.move(signed_zip, target_path)
+        return True
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+# 3a. Patch oplus-services.jar: map UI brightness (Col 0: 0..20479) -> hardware DBV (Col 1: 0..4095)
+def _patch_oplus_services_brightness(smali_out):
+    m_path = os.path.join(smali_out, "com", "android", "server", "display", "model", "OplusDisplayBrightnessModel.smali")
+    if not os.path.isfile(m_path):
+        return False
+    with open(m_path, "r", encoding="utf-8") as f:
+        m = f.read()
+    if "_SHIVV_DBV_PATCHED" in m:
+        return False
+    fld_target = ".field public mPanelBacklightsPWM:[F"
+    arr_target = "    new-array v0, v0, [F\n\n    iput-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBrightness:[F"
+    trav_target = "    iget-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBrightness:[F\n\n    const/4 v1, 0x0\n\n    invoke-virtual {p1, v0, v1}, Lcom/android/server/display/config/device/CurveConfig;->traversalPanelMaps([FI)V"
+    lim_target = "    iget-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBrightness:[F\n\n    iget-object v1, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBrightness:[F\n\n    array-length v1, v1\n\n    add-int/lit8 v1, v1, -0x1\n\n    aget v0, v0, v1\n\n    iput v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mMaxPanelBrightness:F"
+    if not all(t in m for t in (fld_target, arr_target, trav_target, lim_target)):
+        print("[!] oplus-services brightness pattern mismatch, skipping")
+        return False
+    m = m.replace(fld_target, ".field private static final _SHIVV_DBV_PATCHED:Z = true\n\n.field public mPanelBacklights:[F\n\n" + fld_target, 1)
+    m = m.replace(arr_target, arr_target + "\n\n    invoke-virtual {p1}, Lcom/android/server/display/config/device/CurveConfig;->getDisplayPanelBrightnessTable()Ljava/util/HashMap;\n\n    move-result-object v0\n\n    invoke-virtual {v0}, Ljava/util/HashMap;->size()I\n\n    move-result v0\n\n    new-array v0, v0, [F\n\n    iput-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBacklights:[F", 1)
+    m = m.replace(trav_target, trav_target + "\n\n    iget-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBacklights:[F\n\n    const/4 v2, 0x1\n\n    invoke-virtual {p1, v0, v2}, Lcom/android/server/display/config/device/CurveConfig;->traversalPanelMaps([FI)V", 1)
+    lim_repl = "    iget-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBacklights:[F\n\n    array-length v1, v0\n\n    add-int/lit8 v1, v1, -0x1\n\n    aget v0, v0, v1\n\n    const/4 v1, 0x0\n\n    cmpl-float v1, v0, v1\n\n    if-gtz v1, :cond_bl_ok\n\n    iget-object v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mPanelBrightness:[F\n\n    array-length v1, v0\n\n    add-int/lit8 v1, v1, -0x1\n\n    aget v0, v0, v1\n\n    :cond_bl_ok\n    iput v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessModel;->mMaxPanelBrightness:F"
+    m = m.replace(lim_target, lim_repl, 1)
+    with open(m_path, "w", encoding="utf-8") as f:
+        f.write(m)
+    for cls_name in ("OplusDisplayBrightnessExponentModel", "OplusDisplayBrightnessSecondModel"):
+        c_path = os.path.join(smali_out, "com", "android", "server", "display", "model", f"{cls_name}.smali")
+        if os.path.isfile(c_path):
+            with open(c_path, "r", encoding="utf-8") as f:
+                c = f.read()
+            c_new, n = re.subn(
+                r"(iget-object v\d+, p0, Lcom/android/server/display/model/" + cls_name + r";->)mPanelBrightness:\[F(\s+float-to-int v\d+, p1\s+aget )",
+                r"\1mPanelBacklights:[F\2",
+                c,
+                count=1,
+            )
+            if n == 1:
+                with open(c_path, "w", encoding="utf-8") as f:
+                    f.write(c_new)
+    lin_path = os.path.join(smali_out, "com", "android", "server", "display", "model", "OplusDisplayBrightnessLinearModel.smali")
+    if os.path.isfile(lin_path):
+        with open(lin_path, "r", encoding="utf-8") as f:
+            l = f.read()
+        l_old = "iget v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessLinearModel;->mMaxPanelBrightness:F"
+        l_new = "iget v0, p0, Lcom/android/server/display/model/OplusDisplayBrightnessLinearModel;->mTotalBrightness:F"
+        if l_old in l:
+            with open(lin_path, "w", encoding="utf-8") as f:
+                f.write(l.replace(l_old, l_new, 1))
+    print("[+] oplus-services.jar Column-1 hardware DBV brightness mapping patched!")
+    return True
+
+for os_rel in [
+    os.path.join("system_ext", "framework", "oplus-services.jar"),
+    os.path.join("system", "system", "framework", "oplus-services.jar"),
+]:
+    os_jar = os.path.join(images_dir, os_rel)
+    if os.path.isfile(os_jar):
+        patch_dex_container(os_jar, b"OplusDisplayBrightnessModel", b"_SHIVV_DBV_PATCHED", "/tmp/os_dbv_patch_work", _patch_oplus_services_brightness, sign_apk=False)
+
+# 3b. Patch AudioEffectCenter.apk: map Dolby category -> DAP profile & prevent disable on empty HAL pid
+def _patch_aec_dolby(smali_out):
+    ds_path = os.path.join(smali_out, "com", "oplus", "audio", "effectcenter", "service", "DolbyService.smali")
+    bs1_path = os.path.join(smali_out, "com", "oplus", "audio", "effectcenter", "service", "BaseService$1.smali")
+    cf_path = os.path.join(smali_out, "c", "f.smali")
+    if not all(os.path.isfile(p) for p in (ds_path, bs1_path, cf_path)):
+        return False
+    with open(ds_path, "r", encoding="utf-8") as f:
+        ds = f.read()
+    if "_SHIVV_DOLBY_PATCHED" in ds:
+        return False
+    t_old = '''.method public final t(I)V
+    .registers 5
+
+    sget-object v0, Lcom/oplus/audio/effectcenter/service/BaseService;->Q:Ljava/lang/String;
+
+    new-instance v1, Ljava/lang/StringBuilder;
+
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v2, "setEffectCategoryImpl category: "
+
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v0, v1}, Lcom/oplus/audio/effectcenter/utils/LogUtil;->d(Ljava/lang/String;Ljava/lang/String;)V
+
+    const/4 v0, 0x1
+
+    if-ne p1, v0, :cond_1e
+
+    const/4 p1, 0x2
+
+    invoke-virtual {p0, p1}, Lcom/oplus/audio/effectcenter/service/DolbyService;->w(I)Z
+
+    goto :goto_29
+
+    :cond_1e
+    iget-object p1, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->z:Ld/b;
+
+    if-eqz p1, :cond_29
+
+    iget v0, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->l:I
+
+    iget p0, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->m:I
+
+    invoke-interface {p1, v0, p0}, Ld/b;->l(II)V
+
+    :cond_29
+    :goto_29
+    return-void
+.end method'''
+    t_new = '''.field private static final _SHIVV_DOLBY_PATCHED:Z = true
+
+.method public final t(I)V
+    .registers 5
+
+    sget-object v0, Lcom/oplus/audio/effectcenter/service/BaseService;->Q:Ljava/lang/String;
+
+    new-instance v1, Ljava/lang/StringBuilder;
+
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v2, "setEffectCategoryImpl category: "
+
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v1
+
+    invoke-static {v0, v1}, Lcom/oplus/audio/effectcenter/utils/LogUtil;->d(Ljava/lang/String;Ljava/lang/String;)V
+
+    const/4 v0, 0x1
+
+    const/4 v1, 0x0
+
+    if-nez p1, :cond_cat_nz
+
+    goto :goto_apply_prof
+
+    :cond_cat_nz
+    const/4 v2, 0x2
+
+    if-ne p1, v0, :cond_cat_movie
+
+    move v1, v2
+
+    goto :goto_apply_prof
+
+    :cond_cat_movie
+    if-ne p1, v2, :cond_cat_game
+
+    move v1, v0
+
+    goto :goto_apply_prof
+
+    :cond_cat_game
+    const/4 v2, 0x3
+
+    if-ne p1, v2, :cond_cat_fallback
+
+    move v1, v2
+
+    :goto_apply_prof
+    invoke-virtual {p0, v0, v1}, Lcom/oplus/audio/effectcenter/service/BaseService;->u(ZI)V
+
+    return-void
+
+    :cond_cat_fallback
+    iget-object p1, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->z:Ld/b;
+
+    if-eqz p1, :cond_done
+
+    iget v0, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->l:I
+
+    iget p0, p0, Lcom/oplus/audio/effectcenter/service/BaseService;->m:I
+
+    invoke-interface {p1, v0, p0}, Ld/b;->l(II)V
+
+    :cond_done
+    return-void
+.end method'''
+    if t_old not in ds:
+        print("[!] DolbyService.t pattern mismatch, skipping")
+        return False
+    ds = ds.replace(t_old, t_new, 1)
+
+    with open(bs1_path, "r", encoding="utf-8") as f:
+        bs1 = f.read()
+    b1_old = "    :goto_29\n    if-eqz p1, :cond_2c\n\n    move v2, v1\n\n    :cond_2c"
+    if b1_old not in bs1:
+        print("[!] BaseService$1.onDetectSceneFinished pattern mismatch, skipping")
+        return False
+    bs1 = bs1.replace(b1_old, "    :goto_29\n    :cond_2c", 1)
+
+    with open(cf_path, "r", encoding="utf-8") as f:
+        cf = f.read()
+    cf_old = '''    :cond_10c
+    :goto_10c
+    const-string v2, "f"
+
+    const-string v3, "detectScene ---- No active music stream"
+
+    invoke-static {v2, v3}, Lcom/oplus/audio/effectcenter/utils/LogUtil;->d(Ljava/lang/String;Ljava/lang/String;)V
+
+    iput-boolean v0, p0, Lc/f;->g:Z
+
+    invoke-static {}, Le/b;->e()Z
+
+    move-result v2
+
+    if-nez v2, :cond_122
+
+    iget-object v2, p0, Lc/f;->e:Ld/a;
+
+    if-eqz v2, :cond_122
+
+    invoke-interface {v2, v4, p2}, Ld/a;->onDetectSceneFinished(ZI)V'''
+    cf_new = '''    :cond_10c
+    :goto_10c
+    const-string v2, "f"
+
+    const-string v3, "detectScene ---- No active music stream"
+
+    invoke-static {v2, v3}, Lcom/oplus/audio/effectcenter/utils/LogUtil;->d(Ljava/lang/String;Ljava/lang/String;)V
+
+    iput-boolean v0, p0, Lc/f;->g:Z
+
+    invoke-static {}, Le/b;->e()Z
+
+    move-result v2
+
+    if-nez v2, :cond_122
+
+    iget-object v2, p0, Lc/f;->e:Ld/a;
+
+    if-eqz v2, :cond_122
+
+    if-nez p1, :cond_map_1
+
+    move p2, v0
+
+    goto :goto_map_done
+
+    :cond_map_1
+    const/4 v3, 0x1
+
+    if-ne p1, v3, :cond_map_2
+
+    const/4 p2, 0x2
+
+    goto :goto_map_done
+
+    :cond_map_2
+    const/4 v3, 0x2
+
+    if-ne p1, v3, :cond_map_3
+
+    const/4 p2, 0x1
+
+    goto :goto_map_done
+
+    :cond_map_3
+    const/4 v3, 0x3
+
+    if-ne p1, v3, :cond_map_done
+
+    move p2, v3
+
+    :cond_map_done
+    :goto_map_done
+    invoke-interface {v2, v0, p2}, Ld/a;->onDetectSceneFinished(ZI)V'''
+    if cf_old not in cf:
+        print("[!] SceneManager c/f.l pattern mismatch, skipping")
+        return False
+    cf = cf.replace(cf_old, cf_new, 1)
+
+    with open(ds_path, "w", encoding="utf-8") as f:
+        f.write(ds)
+    with open(bs1_path, "w", encoding="utf-8") as f:
+        f.write(bs1)
+    with open(cf_path, "w", encoding="utf-8") as f:
+        f.write(cf)
+    print("[+] AudioEffectCenter.apk Dolby category/profile & idle-enable patched!")
+    return True
+
+for aec_rel in [
+    os.path.join("my_product", "app", "AudioEffectCenter", "AudioEffectCenter.apk"),
+    os.path.join("product", "app", "AudioEffectCenter", "AudioEffectCenter.apk"),
+]:
+    aec_apk = os.path.join(images_dir, aec_rel)
+    if os.path.isfile(aec_apk):
+        if patch_dex_container(aec_apk, b"DolbyService", b"_SHIVV_DOLBY_PATCHED", "/tmp/aec_patch_work", _patch_aec_dolby, sign_apk=True):
+            oat_dir = os.path.join(os.path.dirname(aec_apk), "oat")
+            if os.path.isdir(oat_dir):
+                shutil.rmtree(oat_dir, ignore_errors=True)
+
+# 4. Scan all JARs across all partitions for broken DEX headers
+for root, dirs, files in os.walk(images_dir):
+    for f in files:
+        if f.endswith(".jar"):
+            p = os.path.join(root, f)
+            if fix_dex_headers_in_jar(p) > 0:
+                zipalign_jar(p)
+
+# 5. Fix mediaserver64 prop and symlink for audio
+sys_prop = os.path.join(images_dir, "system", "system", "build.prop")
+if os.path.isfile(sys_prop):
+    with open(sys_prop, "r", encoding="utf-8") as f:
+        p_data = f.read()
+    if "ro.mediaserver.64b.enable" not in p_data:
+        with open(sys_prop, "a", encoding="utf-8") as f:
+            f.write("\nro.mediaserver.64b.enable=true\n")
+        print("[+] Added ro.mediaserver.64b.enable=true to system build.prop!")
+
+ms64 = os.path.join(images_dir, "system", "system", "bin", "mediaserver64")
+ms = os.path.join(images_dir, "system", "system", "bin", "mediaserver")
+if os.path.isfile(ms64) and not os.path.exists(ms):
+    try:
+        os.symlink("mediaserver64", ms)
+        print("[+] Created symlink: /system/bin/mediaserver -> mediaserver64")
+    except Exception as e:
+        print(f"[!] Symlink creation note: {e}")
+
+print("[✓] All framework fixes and DEX header validations completed successfully!")
+EOF_AUTOFIX
+}
+
+auto_fix_framework_and_dex || exit 1
+
+
+# Remove broken/crashing packages that trigger endless crash loops on Android 17
+for bad_app in "system/system/app/SecureElement" "system/app/SecureElement"; do
+    if [[ -d "${work_dir}/build/portrom/images/${bad_app}" ]]; then
+        rm -rf "${work_dir}/build/portrom/images/${bad_app}"
+        blue "已删除崩溃循环应用: ${bad_app}" "Removed crash-loop package: ${bad_app}"
+    fi
+done
+
+# Automated debloat list for portrom (46 apps removed from my_stock and system_ext)
+debloat_list=(
+    "my_stock/app/AIMemory"
+    "my_stock/app/BaseOcrScanner"
+    "my_stock/app/BeaconLink"
+    "my_stock/app/CardService"
+    "my_stock/app/ChildrenSpace"
+    "my_stock/app/CloudService"
+    "my_stock/app/ColorAccessibilityAssistant"
+    "my_stock/app/KeKePay"
+    "my_stock/app/MCS"
+    "my_stock/app/OplusOperationManual"
+    "my_stock/app/Pictorial"
+    "my_stock/app/SecurePay"
+    "my_stock/app/SmartSideBar"
+    "my_stock/app/SoftsimRedteaRoaming"
+    "my_stock/del-app/BackupAndRestore"
+    "my_stock/del-app/FinShellPay"
+    "my_stock/del-app/Gamecenter"
+    "my_stock/del-app/IDOppoStore"
+    "my_stock/del-app/INOppoStore"
+    "my_stock/del-app/KeKeUserCenterMember"
+    "my_stock/del-app/OcrScanner"
+    "my_stock/del-app/OneKeyLockScreen"
+    "my_stock/del-app/OppoNote2"
+    "my_stock/del-app/OppoTranslation"
+    "my_stock/del-app/RiderMode"
+    "my_stock/del-app/Tips"
+    "my_stock/priv-app/AISeal"
+    "my_stock/priv-app/AccessCard"
+    "my_stock/priv-app/Calendar"
+    "my_stock/priv-app/DRS"
+    "my_stock/priv-app/GlobalSearch"
+    "my_stock/priv-app/KeKeMarket"
+    "my_stock/priv-app/KeKeThemeSpace"
+    "my_stock/priv-app/KeKeUserCenter"
+    "my_stock/priv-app/Metis"
+    "my_stock/priv-app/SecurityGuard"
+    "my_stock/priv-app/Shelper"
+    "my_stock/priv-app/StdSP"
+    "my_stock/priv-app/aiassistant"
+    "my_stock/priv-app/dmp"
+    "system_ext/app/LFEHer"
+    "system_ext/app/NfcEngineerTest"
+    "system_ext/app/OTrace"
+    "system_ext/app/SAUHelper"
+    "system_ext/priv-app/KaoriosToolbox"
+    "system_ext/priv-app/com.qualcomm.location"
+    # my_product del-app folders
+    "my_product/del-app"
+    "my_product/del-app-pre"
+    # Additional user debloat
+    "my_stock/del-app/INOnePlusStore"
+    "my_stock/del-app/OPForum"
+    "my_stock/del-app/OPBreathMode"
+    "my_stock/del-app/Pictorial"
+    "my_stock/app/Browser"
+    "my_product/app/Facebook-appmanager"
+    "my_product/priv-app/Facebook-installer"
+    "my_product/priv-app/Facebook-services"
+    "my_product/app/YouTube"
+    "my_product/app/Meet"
+    "my_product/app/Maps"
+    "my_product/app/Gmail2"
+    "my_product/app/Photos"
+    "my_product/app/GPay3"
+    "my_product/app/GoogleWallet"
+    "my_product/app/GoogleGemini"
+    "my_product/priv-app/GoogleFiles"
+    "my_product/app/GoogleContacts"
+    "my_product/app/GoogleLens"
+    "my_product/priv-app/FamilyLinkParentalControls"
+    "my_product/priv-app/GoogleDialer"
+    "my_product/app/Chrome64"
+    "my_stock/del-app/OPWidget"
+    "my_stock/app/OplusSecurityKeyboard"
+    "my_stock/priv-app/BlackListApp"
+    "my_stock/priv-app/SceneService"
+    "my_stock/app/SceneMode"
+    "my_product/app/CalendarGoogle"
+    "my_product/priv-app/Wellbeing"
+    "my_product/priv-app/GoogleOdad"
+    "my_product/priv-app/PersonalSafety"
+    "my_product/priv-app/PlayAutoInstallConfig_OnePlus"
+    "system_ext/app/Olc"
+    "system_ext/priv-app/BeidouMsgService"
+    # Subsys Plugins & Interface
+    "system_ext/priv-app/SubsysInterfacePlugin"
+    "system_ext/app/SubsysPlugins_plugin_AppSense"
+    "system_ext/app/SubsysPlugins_plugin_BorderPreSearch"
+    "system_ext/app/SubsysPlugins_plugin_CellMap"
+    "system_ext/app/SubsysPlugins_plugin_CellularQoe"
+    "system_ext/app/SubsysPlugins_plugin_MotionSense"
+    "system_ext/app/SubsysPlugins_plugin_WifiQoe"
+    # Satellite Stubs
+    "system_ext/app/NtnSatApp"
+    "system_ext/app/RsmcSatelliteAuth"
+    "system_ext/app/TTSatelliteAuth"
+    # XR / VR Stubs
+    "system_ext/priv-app/xrcbservice"
+    "system_ext/priv-app/xrvdservice"
+    # Virtual Comm
+    "system_ext/priv-app/VirtualCommService"
+    "system_ext/priv-app/OplusVirtualComm"
+    # Engineering / Testing Tools
+    "system_ext/app/BTtestmode"
+    "system_ext/app/OplusCommercialEngineerCamera"
+    "system_ext/app/OplusCommercialEngineerMode"
+    "system_ext/app/OplusEngineerNetwork"
+    "system_ext/app/workloadclassifier"
+    # Analytics / Telemetry / Crash Reporters
+    "my_stock/priv-app/DCS"
+    "my_stock/priv-app/Matrix"
+    "system_ext/priv-app/UpgradeGuide"
+    # Telemetry Daemons & init configs
+    "system_ext/bin/midasd"
+    "system_ext/bin/ostatsd"
+    "system_ext/bin/ostats_pullerd"
+    "system_ext/bin/ostats_tpd"
+    "system_ext/etc/init/midasd.rc"
+    "system_ext/etc/init/ostatsd.rc"
+    "system_ext/etc/init/ostats_pullerd.rc"
+    "system_ext/etc/init/ostats_tpd.rc"
+)
+
+blue "正在自动清理精简应用..." "Debloating selected apps from portrom..."
+for debloat_target in "${debloat_list[@]}"; do
+    target_path="${work_dir}/build/portrom/images/${debloat_target}"
+    if [[ -e "${target_path}" ]]; then
+        rm -rf "${target_path}"
+        blue "已精简删除: ${debloat_target}" "Debloated: ${debloat_target}"
+    fi
+done
+
+# Mark deleted packages disabled in app_v2.xml to prevent binder logcat spam
+for app_v2_file in "${work_dir}/build/portrom/images/my_stock/etc/config/app_v2.xml" "${work_dir}/build/portrom/images/my_product/etc/config/app_v2.xml"; do
+    if [[ -f "${app_v2_file}" ]]; then
+        for dis_pkg in \
+            com.oplus.subsys.interface.plugin \
+            com.oplus.subsys.plugins.appsense \
+            com.oplus.subsys.plugins.borderpresearch \
+            com.oplus.subsys.plugins.cellmap \
+            com.oplus.subsys.plugins.cellularqoe \
+            com.oplus.subsys.plugins.motionsense \
+            com.oplus.subsys.plugins.wifiqoe \
+            com.oplus.ntnsatapp \
+            com.oplus.rsmcsatelliteauth \
+            com.oplus.ttsatelliteauth \
+            com.oplus.xrcbservice \
+            com.oplus.xrvdservice \
+            com.oplus.virtualcomm \
+            com.oplus.virtualcommservice \
+            com.oplus.bttestmode \
+            com.oplus.commercialengineercamera \
+            com.oplus.commercialengineermode \
+            com.oplus.engineer.network \
+            com.oplus.workloadclassifier \
+            com.oplus.upgradeguide \
+            com.nearme.statistics.rom \
+            com.oplus.matrix \
+            com.oplus.midas; do
+            if ! grep -q "<disable pkg=\"${dis_pkg}\"" "${app_v2_file}"; then
+                sed -i "/<\/app>/i\    <disable pkg=\"${dis_pkg}\" priority=\"10\"/>" "${app_v2_file}"
+            fi
+        done
+    fi
+done
 
 if [[ -f devices/${base_product_device}/config ]];then
    source devices/${base_product_device}/config
@@ -948,6 +1732,11 @@ install_property_compat_policy || exit 1
 ensure_android_ext_shared_library || exit 1
 
 old_face_unlock_app=$(find build/baserom/images/my_product -type f -name "OPFaceUnlock.apk" -print -quit)
+if [[ -f build/${app_patch_folder}/patched/services.jar ]] && ! port_check_jar_dex build/${app_patch_folder}/patched/services.jar; then
+    yellow "缓存的 services.jar dex 头损坏，删除并重新生成" "Cached services.jar has a broken dex header, removing and rebuilding"
+    rm -f build/${app_patch_folder}/patched/services.jar
+fi
+
 if [[ -f build/${app_patch_folder}/patched/services.jar ]];then
     blue "复制已经处理过的services.jar"
     cp -rfv build/${app_patch_folder}/patched/services.jar build/portrom/images/system/system/framework/services.jar
@@ -965,7 +1754,7 @@ elif [[ -f build/portrom/images/system/system/framework/services.jar ]];then
         extra_args="-framework $framework_res"
     fi
 
-    java -jar bin/apktool/APKEditor.jar d -f -i tmp/services.jar -o tmp/services
+    apk_decode tmp/services.jar tmp/services --backend apktool --artifact services.jar || exit 1
 
 
     smalis=("ScanPackageUtils")
@@ -1025,9 +1814,63 @@ elif [[ -f build/portrom/images/system/system/framework/services.jar ]];then
         fi
     done
 
-    java -jar bin/apktool/APKEditor.jar b -f -i tmp/services -o build/${app_patch_folder}/patched/services.jar 
+    # [PMS fix] Ensure canJoinSharedUserId returns true to avoid signature mismatch loops on Android 15/17
+    find tmp/services/ -type f -name "PackageManagerServiceUtils.smali" | while read -r pms_file; do
+        python3 - "$pms_file" << 'EOF_PM'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f: code = f.read()
+sig = ".method public static canJoinSharedUserId(Ljava/lang/String;Landroid/content/pm/SigningDetails;Lcom/android/server/pm/SharedUserSetting;I)Z"
+idx = code.find(sig)
+if idx != -1 and "# BYPASS_CAN_JOIN" not in code:
+    end_idx = code.find(".end method", idx) + len(".end method")
+    patched = f"{sig}\n    # BYPASS_CAN_JOIN\n    .registers 5\n\n    const/4 v0, 0x1\n\n    return v0\n.end method"
+    code = code[:idx] + patched + code[end_idx:]
+    with open(p, "w", encoding="utf-8") as f: f.write(code)
+    print("→ canJoinSharedUserId patched in " + p)
+EOF_PM
+    done
+    find tmp/services/ -type f -name "ReconcilePackageUtils.smali" | while read -r rec_file; do
+        python3 - "$rec_file" << 'EOF_REC'
+import sys, re
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f: code = f.read()
+m = re.search(r"(invoke-static\s*\{[^}]*\}, Lcom/android/server/pm/PackageManagerServiceUtils;->canJoinSharedUserId[^;]*;Z\s*move-result v\d+\s*)if-nez (v\d+),\s*(:cond_\w+)", code)
+if m:
+    code = code[:m.start()] + m.group(1) + f"goto {m.group(3)}" + code[m.end():]
+    code = re.sub(r"(:cond_\w+\s+move-object/[^\n]+\s+)new-instance v\d+, Lcom/android/server/pm/ReconcileFailure;\s+invoke-direct \{[^\}]*\}, Lcom/android/server/pm/ReconcileFailure;-><init>\(Lcom/android/server/pm/PackageManagerException;\)V\s+throw v\d+", r"\1goto :goto_3cf", code)
+    with open(p, "w", encoding="utf-8") as f: f.write(code)
+    print("→ ReconcilePackageUtils canJoinSharedUserId branch bypassed in " + p)
+EOF_REC
+    done
+
+    apk_build tmp/services build/${app_patch_folder}/patched/services.jar --backend apktool --artifact services.jar || exit 1
     cp -rfv build/${app_patch_folder}/patched/services.jar build/portrom/images/system/system/framework/services.jar
 
+fi
+
+# [framework fix] Verify every classesN.dex in a jar has a header size ART accepts
+# (dex 035-040 -> 0x70, dex 041+ -> 0x78). A mismatch makes zygote abort -> bootloop.
+port_check_jar_dex() {
+python3 - "$1" <<'EOF_DEXCHK'
+import sys, zipfile, struct
+bad = 0
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for n in z.namelist():
+        if n.startswith("classes") and n.endswith(".dex"):
+            d = z.read(n)[:0x28]
+            v = int(d[4:7]); hs = struct.unpack("<I", d[0x24:0x28])[0]
+            ok = (v >= 41 and hs == 0x78) or (v <= 40 and hs == 0x70)
+            print(f"{sys.argv[1].split('/')[-1]}!{n}: dex {v:03d} header {hs:#x} {'OK' if ok else 'BROKEN'}")
+            bad |= (not ok)
+sys.exit(bad)
+EOF_DEXCHK
+}
+
+# [framework fix] Drop a cached framework.jar from an earlier (broken) build so it gets rebuilt
+if [[ -f build/${app_patch_folder}/patched/framework.jar ]] && ! port_check_jar_dex build/${app_patch_folder}/patched/framework.jar; then
+    yellow "缓存的 framework.jar dex 头损坏，删除并重新生成" "Cached framework.jar has a broken dex header, removing and rebuilding"
+    rm -f build/${app_patch_folder}/patched/framework.jar
 fi
 
 if [[ -f build/${app_patch_folder}/patched/framework.jar ]];then
@@ -1036,7 +1879,7 @@ if [[ -f build/${app_patch_folder}/patched/framework.jar ]];then
 else
     cp -rf build/portrom/images/system/system/framework/framework.jar tmp/framework.jar
     if [[ -f devices/common/0001-core-framework-Introduce-OplusPropsHookUtils-V6.patch ]]; then
-        java -jar bin/apktool/APKEditor.jar d -f -i tmp/framework.jar -o tmp/framework -no-dex-debug
+        apk_decode tmp/framework.jar tmp/framework --backend apktool --artifact framework.jar --no-dex-debug || exit 1
         pushd tmp/framework 
         [[ -d .git ]] && rm -rf .git  
         git init
@@ -1048,11 +1891,23 @@ else
         git apply ${work_dir}/devices/common/0001-core-framework-Introduce-OplusPropsHookUtils-V6.patch && echo "✅ Patch 应用成功" || echo "❌ Patch 应用失败"
 
         popd
-        java -jar bin/apktool/APKEditor.jar b -f -i tmp/framework -o build/${app_patch_folder}/patched/framework.jar 
+        apk_build tmp/framework build/${app_patch_folder}/patched/framework.jar --backend apktool --artifact framework.jar || exit 1
         cp -rfv build/${app_patch_folder}/patched/framework.jar build/portrom/images/system/system/framework/framework.jar
     else
         echo "⚠️ 0001-core-framework-Introduce-OplusPropsHookUtils-V6.patch不存在，跳过补丁应用"
     fi
+fi
+
+# [framework fix] zipalign framework.jar (ART needs stored dex 4-byte aligned) and validate dex headers
+fw_out=build/portrom/images/system/system/framework/framework.jar
+if command -v zipalign >/dev/null 2>&1; then
+    zipalign -p -f 4 "$fw_out" "$fw_out.aligned" && mv -f "$fw_out.aligned" "$fw_out"
+else
+    yellow "未找到 zipalign，framework.jar 未对齐" "zipalign not found, framework.jar left unaligned"
+fi
+if ! port_check_jar_dex "$fw_out"; then
+    error "framework.jar dex 头损坏，停止构建以避免卡开机" "Broken dex header in framework.jar, aborting to avoid bootloop"
+    exit 1
 fi
 
 
@@ -1064,10 +1919,10 @@ if [[ -f build/${app_patch_folder}/patched/oplus-services.jar ]];then
 elif [[ -f $targetOplusService ]];then
     blue "Removing GSM Restriction"
     cp -rf $targetOplusService tmp/$(basename $targetOplusService).bak
-    java -jar bin/apktool/APKEditor.jar d -f -i $targetOplusService -o tmp/OplusService
+    apk_decode "$targetOplusService" tmp/OplusService --backend apktool --artifact oplus-services.jar || exit 1
     targetSmali=$(find tmp -type f -name "OplusBgSceneManager.smali")
     python3 bin/patchmethod.py $targetSmali "-isGmsRestricted"
-    java -jar bin/apktool/APKEditor.jar b -f -i tmp/OplusService -o build/${app_patch_folder}/patched/oplus-services.jar
+    apk_build tmp/OplusService build/${app_patch_folder}/patched/oplus-services.jar --backend apktool --artifact oplus-services.jar || exit 1
     cp -rfv build/${app_patch_folder}/patched/oplus-services.jar $targetOplusService
 
 fi
@@ -1266,7 +2121,7 @@ else
 fi
 
 
-if [[ $ota_patched == "false" ]];then
+if false && [[ $ota_patched == "false" ]];then
     # Remove OTA dm-verity
     targetOTA=$(find build/portrom/images/ -type f -name "OTA.apk" -print -quit)
     if [[ -f build/${app_patch_folder}/patched/OTA.apk ]]; then
@@ -1426,6 +2281,30 @@ if [[ ${regionmark} != "CN" ]] && [[ ${base_product_model} != IN20* ]]; then
         if [[ -n "${targetSmali}" ]]; then
             python3 bin/patchmethod_v2.py "${targetSmali}" isPreferenceSupport || exit 1
         fi
+        prefSmali=$(find tmp/Settings -type f -name "ScreenMinBrightnessPreference.smali" -print -quit)
+        if [[ -n "${prefSmali}" ]]; then
+            sed -i 's#check-cast p1, Lcom/coui/appcompat/textview/COUITextView;#check-cast p1, Landroid/widget/TextView;#g' "${prefSmali}"
+            python3 - "${prefSmali}" << 'EOF_SETTINGS_PREF'
+import sys, re
+path = sys.argv[1]
+with open(path, 'r', encoding='utf-8') as f:
+    c = f.read()
+if ':try_start_pref' not in c and '.method public onBindViewHolder' in c:
+    c = re.sub(
+        r'(\.method public onBindViewHolder\(Landroidx/preference/PreferenceViewHolder;\)V\s*\.locals \d+)',
+        r'\1\n    :try_start_pref',
+        c
+    )
+    c = re.sub(
+        r'(:try_start_pref[\s\S]*?)(return-void)\n(\.end method)',
+        r'\1\2\n    :try_end_pref\n    .catch Ljava/lang/Throwable; {:try_start_pref .. :try_end_pref} :catch_pref\n\n    :catch_pref\n    return-void\n\3',
+        c
+    )
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(c)
+    print("  [+] Wrapped ScreenMinBrightnessPreference.onBindViewHolder in try/catch")
+EOF_SETTINGS_PREF
+        fi
         apk_build tmp/Settings "${targetSettings}" --artifact Settings.apk ${extra_args:-} || exit 1
     fi
 fi 
@@ -1447,6 +2326,9 @@ targetSystemUI=$(find build/portrom/images/ -type f -name "SystemUI.apk" -print 
 if [[ -f build/${app_patch_folder}/patched/SystemUI.apk ]]; then
         blue "复制已经处理过的SystemUI.apk"
         cp -rfv build/${app_patch_folder}/patched/SystemUI.apk $targetSystemUI
+        rm -rf "$(dirname "${targetSystemUI}")/oat"
+        rm -f "$(dirname "${targetSystemUI}")"/*.prof
+        rm -f "$(dirname "${targetSystemUI}")"/*.orig
      
 elif [[ -f "$targetSystemUI" ]]; then
     
@@ -1481,10 +2363,247 @@ elif [[ -f "$targetSystemUI" ]]; then
     for style_xml_file in $(find tmp/SystemUI -name "styles.xml");do 
         sed -i "s/style\/null/7f1403f6/g" $style_xml_file
     done
+    blue "正在运行 SystemUI 综合修复 (32+音乐歌词 / 锁屏暗色弹窗 / 帧率优化 / 着色器缓存)..." "Running inline SystemUI patch (Lyrics / Dark Mode / Performance)..."
+    python3 - "${work_dir}/tmp/SystemUI" << 'EOF_PATCH_SYSTEMUI'
+import os, sys, re
+from pathlib import Path
+
+target = sys.argv[1] if len(sys.argv) > 1 else "tmp/SystemUI"
+root_path = Path(target)
+if not root_path.exists():
+    print(f"[!] SystemUI dir {target} not found; skipping.")
+    sys.exit(0)
+
+ALL_MEDIA_APPS = [
+    ("com.spotify.music", "Spotify"),
+    ("com.google.android.apps.youtube.music", "YouTube Music"),
+    ("com.google.android.music", "Google Play Music"),
+    ("com.music.bitchord", "BitChord"),
+    ("com.ozyern.exhale", "Exhale (Official)"),
+    ("me.ozyern.exhale", "Exhale"),
+    ("com.jio.media.jiobeats", "JioSaavn"),
+    ("com.apple.android.music", "Apple Music"),
+    ("com.aman.auramusic", "AuraMusic"),
+    ("com.maxmpz.audioplayer", "Poweramp"),
+    ("com.fiio.music", "FiiO Music"),
+    ("com.amazon.mp3", "Amazon Music"),
+    ("com.aspiro.tidal", "TIDAL"),
+    ("deezer.android.app", "Deezer"),
+    ("com.soundcloud.android", "SoundCloud"),
+    ("com.bsb.wynk", "Wynk Music"),
+    ("com.moonvideo.android.resso", "Resso"),
+    ("in.krosbits.musicolet", "Musicolet"),
+    ("it.vfsfitvnm.vimusic", "ViMusic"),
+    ("it.fast4x.rimusic", "RiMusic"),
+    ("com.zionhuang.music", "InnerTune"),
+    ("com.maxrave.simpmusic", "SimpMusic"),
+    ("com.shadow.blackhole", "BlackHole"),
+    ("app.symfonium.music.player", "Symfonium"),
+    ("code.name.monkey.retromusic", "Retro Music Player"),
+    ("com.piyush.music", "Oto Music"),
+    ("me.rosuh.namida", "Namida"),
+    ("org.oxycblt.auxio", "Auxio"),
+    ("cn.kuwo.player", "Kuwo Music"),
+    ("com.salt.music", "Salt Player"),
+    ("ru.yandex.music", "Yandex Music"),
+    ("org.videolan.vlc", "VLC"),
+]
+
+HEX_REPLACEMENTS = {
+    'materialColorErrorDim': '#ff67040d',
+    'materialColorPaletteKeyColorError': '#ffc84f4c',
+    'materialColorPrimaryDim': '#ff40527e',
+    'materialColorSecondaryDim': '#ff4c5366',
+    'materialColorTertiaryDim': '#ff5e4b73',
+    'materialColorOnPrimaryFixed': '#ffffffff',
+    'materialColorOnPrimaryFixedVariant': '#ffe0e0e0',
+    'materialColorOnSecondaryFixed': '#ffffffff',
+    'materialColorOnSecondaryFixedVariant': '#ffe0e0e0',
+    'materialColorOnTertiaryFixed': '#ffffffff',
+    'materialColorOnTertiaryFixedVariant': '#ffe0e0e0',
+    'materialColorPrimaryFixed': '#ffb9cbff',
+    'materialColorPrimaryFixedDim': '#ffabbdf0',
+    'materialColorSecondaryFixed': '#ffdce2f9',
+    'materialColorSecondaryFixedDim': '#ffced4eb',
+    'materialColorTertiaryFixed': '#ffe1c8f8',
+    'materialColorTertiaryFixedDim': '#ffd3baea',
+}
+
+def patch_xml_content(xml):
+    xml = re.sub(r'<version>\d+</version>', '<version>1700260799</version>', xml)
+    if '<excludeList>' in xml and '</excludeList>' in xml:
+        parts = xml.split('<excludeList>')
+        header = parts[0]
+        parts2 = parts[1].split('</excludeList>')
+        exclude_section = parts2[0]
+        parts3 = parts2[1].split('<whitelist>')
+        mid = parts3[0]
+        parts4 = parts3[1].split('</whitelist>')
+        whitelist_section = parts4[0]
+        parts5 = parts4[1].split('<policy>')
+        mid2 = parts5[0]
+        parts6 = parts5[1].split('</policy>')
+        policy_section = parts6[0]
+        footer = parts6[1]
+
+        for pkg, _ in ALL_MEDIA_APPS:
+            exclude_section = re.sub(r'\s*<packageName name="' + re.escape(pkg) + r'"/>', '', exclude_section)
+        for pkg, _ in ALL_MEDIA_APPS:
+            if f'name="{pkg}"' not in whitelist_section:
+                whitelist_section += f'\n        <packageName name="{pkg}"/>'
+        for pkg, _ in ALL_MEDIA_APPS:
+            if f'name="{pkg}"' not in policy_section:
+                policy_section += f'\n        <packageName name="{pkg}" actionPriority="1" actionPriorityQs="2" lyricEntrance="52"/>'
+            else:
+                if f'name="{pkg}"' in policy_section and 'lyricEntrance=' not in policy_section:
+                    policy_section = re.sub(
+                        r'(<packageName name="' + re.escape(pkg) + r'"[^/]*?)/>',
+                        r'\1 lyricEntrance="52"/>',
+                        policy_section
+                    )
+        return (
+            header + '<excludeList>' + exclude_section + '</excludeList>' +
+            mid + '<whitelist>' + whitelist_section + '</whitelist>' +
+            mid2 + '<policy>' + policy_section + '</policy>' +
+            footer
+        )
+    return xml
+
+print("[*] Applying inline SystemUI patches (Lyrics / Dark Mode / Performance)...")
+for xp in list(root_path.rglob("app_systemui_oplus_media_controller_config.xml")):
+    try:
+        with open(xp, 'r', encoding='utf-8') as f: c = f.read()
+        with open(xp, 'w', encoding='utf-8') as f: f.write(patch_xml_content(c))
+        print(f"  [+] Patched lyrics XML: {xp}")
+    except Exception as e:
+        print(f"  [!] {xp}: {e}")
+
+for sp in list(root_path.rglob("MediaActionPrioritySelectorImpl.smali")):
+    try:
+        with open(sp, 'r', encoding='utf-8') as f: smali = f.read()
+        res_pat = r'\.method public resolveLyricSupport\(Ljava/lang/String;Landroid/media/MediaMetadata;\)Z.*?\.end method'
+        new_res = ".method public resolveLyricSupport(Ljava/lang/String;Landroid/media/MediaMetadata;)Z\n    .locals 0\n\n    const/4 p0, 0x1\n\n    return p0\n.end method"
+        if re.search(res_pat, smali, re.DOTALL):
+            smali = re.sub(res_pat, new_res, smali, flags=re.DOTALL)
+        ent_pat = r'\.method public getLyricEntrance\(Ljava/lang/String;\)I.*?\.end method'
+        new_ent = (
+            ".method public getLyricEntrance(Ljava/lang/String;)I\n"
+            "    .locals 0\n\n"
+            "    iget-object p0, p0, Lcom/oplus/systemui/media/controls/pipeline/MediaActionPrioritySelectorImpl;->pkgLyricEntrance:Ljava/util/Map;\n\n"
+            "    invoke-interface {p0, p1}, Ljava/util/Map;->get(Ljava/lang/Object;)Ljava/lang/Object;\n\n"
+            "    move-result-object p0\n\n"
+            "    check-cast p0, Ljava/lang/Integer;\n\n"
+            "    if-eqz p0, :cond_0\n\n"
+            "    invoke-virtual {p0}, Ljava/lang/Integer;->intValue()I\n\n"
+            "    move-result p0\n\n"
+            "    return p0\n\n"
+            "    :cond_0\n"
+            "    const/16 p0, 0x34\n\n"
+            "    return p0\n"
+            ".end method"
+        )
+        if re.search(ent_pat, smali, re.DOTALL):
+            smali = re.sub(ent_pat, new_ent, smali, flags=re.DOTALL)
+        with open(sp, 'w', encoding='utf-8') as f: f.write(smali)
+        print(f"  [+] Patched MediaActionPrioritySelectorImpl.smali in {sp.parent}")
+    except Exception as e:
+        print(f"  [!] {sp}: {e}")
+
+for lp_name in ["keyguard_settings_popup_menu.xml", "chipbar.xml", "long_screenshot.xml"]:
+    for lp in list(root_path.rglob(lp_name)):
+        try:
+            with open(lp, "r", encoding="utf-8") as f: content = f.read()
+            content = content.replace('android:tint="@color/materialColorOnSecondaryFixed"', 'android:tint="#ffffffff"')
+            content = content.replace('android:textColor="@color/materialColorOnSecondaryFixed"', 'android:textColor="#ffffffff"')
+            content = content.replace('android:tint="@color/materialColorOnSecondaryFixedVariant"', 'android:tint="#ffffffff"')
+            content = content.replace('android:textColor="@color/materialColorOnSecondaryFixedVariant"', 'android:textColor="#ffffffff"')
+            with open(lp, "w", encoding="utf-8") as f: f.write(content)
+            print(f"  [+] Patched dark mode layout: {lp}")
+        except Exception as e:
+            print(f"  [!] {lp}: {e}")
+
+for cp in list(root_path.rglob("colors.xml")):
+    if not any("values" in p for p in cp.parts): continue
+    try:
+        with open(cp, "r", encoding="utf-8") as f: content = f.read()
+        cnt = 0
+        for color_name, hex_code in HEX_REPLACEMENTS.items():
+            pattern = r'<color name="' + color_name + r'">[^<]+</color>'
+            new_tag = f'<color name="{color_name}">{hex_code}</color>'
+            if re.search(pattern, content):
+                content = re.sub(pattern, new_tag, content)
+                cnt += 1
+        if cnt > 0:
+            with open(cp, "w", encoding="utf-8") as f: f.write(content)
+            print(f"  [+] Patched {cnt} Material colors in: {cp}")
+    except Exception as e:
+        print(f"  [!] {cp}: {e}")
+
+for f in list(root_path.rglob("AdfrV32FrameRateUtils.smali")):
+    try:
+        c = f.read_text(encoding="utf-8")
+        c = re.sub(r'\.method public static final setFrameRateEnd\(Landroid/view/SurfaceControl;FLjava/lang/String;\)V[\s\S]*?\.end method', ".method public static final setFrameRateEnd(Landroid/view/SurfaceControl;FLjava/lang/String;)V\n    .locals 0\n\n    return-void\n.end method", c)
+        c = re.sub(r'\.method public static final calcVelocityThresholdFrameRate\(FFF\)F[\s\S]*?\.end method', ".method public static final calcVelocityThresholdFrameRate(FFF)F\n    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0\n.end method", c)
+        c = re.sub(r'\.method public static final calculateVelocityByDuration\(FFFI\)F[\s\S]*?\.end method', ".method public static final calculateVelocityByDuration(FFFI)F\n    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0\n.end method", c)
+        f.write_text(c, encoding="utf-8")
+        print(f"  [+] Patched {f.name}: Adfr velocity stubs applied.")
+    except Exception as e:
+        print(f"  [!] {f}: {e}")
+
+for f in list(root_path.rglob("ShaderStringCache$cache$1.smali")):
+    try:
+        c = f.read_text(encoding="utf-8")
+        c = re.sub(r'const/16 v2, 0xb', 'const/16 v2, 0x80', c)
+        new_rem = (
+            ".method public removeEldestEntry(Ljava/util/Map$Entry;)Z\n"
+            "    .locals 0\n\n"
+            "    const/4 p0, 0x0\n\n"
+            "    return p0\n"
+            ".end method"
+        )
+        c = re.sub(r'\.method public removeEldestEntry\(Ljava/util/Map\$Entry;\)Z[\s\S]*?\.end method', new_rem, c)
+        f.write_text(c, encoding="utf-8")
+        print(f"  [+] Patched {f.name}: runtime shader cache eviction disabled.")
+    except Exception as e:
+        print(f"  [!] {f}: {e}")
+
+for f in list(root_path.rglob("DrawableShader.smali")):
+    try:
+        c = f.read_text(encoding="utf-8")
+        c = re.sub(r'(:goto_1\s+)(sput-boolean v0, Lcom/oplus/posteffect/agsl/DrawableShader;->supportsCachedRuntimeShader:Z)', r'\1const/4 v0, 0x1\n\n    \2', c)
+        f.write_text(c, encoding="utf-8")
+        print(f"  [+] Patched {f.name}: supportsCachedRuntimeShader forced true.")
+    except Exception as e:
+        print(f"  [!] {f}: {e}")
+
+# Bluetooth Controller Exception Protection
+for f in list(root_path.rglob("BluetoothControllerImpl.smali")):
+    try:
+        c = f.read_text(encoding="utf-8")
+        if "try_start_bt_bonded" not in c and ".method public getBondedDevices()Ljava/util/List;" in c:
+            c = re.sub(
+                r'(\.method public getBondedDevices\(\)[^\n]+\n\s*\.locals \d+)',
+                r'\1\n    :try_start_bt_bonded',
+                c
+            )
+            c = re.sub(
+                r'(:try_start_bt_bonded[\s\S]*?)(return-object [vp]\d+)\n(\.end method)',
+                r'\1\2\n    :try_end_bt_bonded\n    .catch Ljava/lang/Throwable; {:try_start_bt_bonded .. :try_end_bt_bonded} :catch_bt_bonded\n\n    :catch_bt_bonded\n    invoke-static {}, Ljava/util/Collections;->emptyList()Ljava/util/List;\n    move-result-object v0\n    return-object v0\n\3',
+                c
+            )
+            f.write_text(c, encoding="utf-8")
+            print(f"  [+] Patched {f.name}: getBondedDevices try/catch added.")
+    except Exception as e:
+        print(f"  [!] {f}: {e}")
+
+EOF_PATCH_SYSTEMUI
     mkdir -p "build/${app_patch_folder}/patched"
     apk_build tmp/SystemUI "build/${app_patch_folder}/patched/SystemUI.apk" \
         --artifact SystemUI.apk ${extra_args:-} || exit 1
     cp -p -- "build/${app_patch_folder}/patched/SystemUI.apk" "${targetSystemUI}" || exit 1
+    rm -rf "$(dirname "${targetSystemUI}")/oat"
+    rm -f "$(dirname "${targetSystemUI}")"/*.prof
+    rm -f "$(dirname "${targetSystemUI}")"/*.orig
 fi
 
 targetAOD=$(find build/portrom/images/ -type f -name "Aod.apk" -print -quit)
@@ -1512,22 +2631,21 @@ if [[ -f $targetAOD ]] && [[ $base_product_first_api_level -le 35 ]] ;then
     apk_build tmp/Aod "${targetAOD}" --artifact Aod.apk ${extra_args:-} || exit 1
 fi
 
-# Wallpapers contains a second copy of the ColorOS 16.1 workshop-AOD gate.
-# Patch it only when the marker is present so older builds remain untouched.
+# Wallpapers: keep stock smali unpatched, only patch API level to 36
 targetWallpapers=$(find build/portrom/images/ -type f -name "Wallpapers.apk" -print -quit)
-if [[ -f "${targetWallpapers}" ]] && [[ ${port_android_version:-0} -ge 16 ]] && \
-   grep -aFq 'oplus_keyguard_workshop_aod_support' "${targetWallpapers}"; then
+if [[ -f "${targetWallpapers}" ]] && [[ ${port_android_version:-0} -ge 16 ]]; then
     cp -p -- "${targetWallpapers}" "tmp/$(basename "${targetWallpapers}").bak" || exit 1
     apk_decode "${targetWallpapers}" tmp/Wallpapers --artifact Wallpapers.apk ${extra_args:-} || exit 1
-    targetWallpapersGateSmali=$(find tmp/Wallpapers -type f -path '*/com/oplus/wallpapers/rely/utils/m$z.smali' -print -quit)
-    if [[ -n "${targetWallpapersGateSmali}" ]] && \
-       grep -qF 'oplus_keyguard_workshop_aod_support' "${targetWallpapersGateSmali}"; then
-        python3 bin/patch_inspiration_aod_gate.py "${targetWallpapersGateSmali}" || exit 1
-        apk_build tmp/Wallpapers "${targetWallpapers}" --artifact Wallpapers.apk ${extra_args:-} || exit 1
-    else
-        yellow "Wallpapers.apk 未找到可识别的灵感AOD门控，保留原文件" \
-            "Wallpapers.apk has no recognizable inspiration-AOD gate; keeping its original logic"
+    sed -i 's/compileSdkVersion="[0-9]*"/compileSdkVersion="36"/g' tmp/Wallpapers/AndroidManifest.xml
+    sed -i 's/compileSdkVersionCodename="[0-9]*"/compileSdkVersionCodename="16"/g' tmp/Wallpapers/AndroidManifest.xml
+    sed -i 's/platformBuildVersionCode="[0-9]*"/platformBuildVersionCode="36"/g' tmp/Wallpapers/AndroidManifest.xml
+    sed -i 's/platformBuildVersionName="[0-9]*"/platformBuildVersionName="16"/g' tmp/Wallpapers/AndroidManifest.xml
+    sed -i 's/targetSdkVersion="[0-9]*"/targetSdkVersion="36"/g' tmp/Wallpapers/AndroidManifest.xml
+    if [[ -f "bin/patch_wallpapers_dex_api.py" ]]; then
+        python3 bin/patch_wallpapers_dex_api.py tmp/Wallpapers || exit 1
     fi
+    apk_build tmp/Wallpapers "${targetWallpapers}" --artifact Wallpapers.apk ${extra_args:-} || exit 1
+    rm -rf "$(dirname "${targetWallpapers}")/oat"
 fi
 yellow "删除多余的App" "Debloating..." 
 # List of apps to be removed
@@ -1695,6 +2813,8 @@ remove_prop_v2 "persist.oplus.software.alertslider.location"
 sed -i -e '$a\'$'\n''persist.adb.notify=0' build/portrom/images/system/system/build.prop
 sed -i -e '$a\'$'\n''persist.sys.usb.config=mtp,adb' build/portrom/images/system/system/build.prop
 sed -i -e '$a\'$'\n''persist.sys.disable_rescue=true' build/portrom/images/system/system/build.prop
+sed -i "s/persist.sys.force_sw_gles=1/persist.sys.force_sw_gles=0/g" build/portrom/images/system/system/build.prop
+sed -i -e '$a\'$'\n''persist.sys.force_sw_gles=0' build/portrom/images/system/system/build.prop
 
 base_rom_density=$(grep "ro.sf.lcd_density" --include="*.prop" -r build/baserom/images/my_product | head -n 1 | cut -d "=" -f2)
 [ -z ${base_rom_density} ] && base_rom_density=480
@@ -1726,10 +2846,77 @@ else
     cp -rf build/baserom/images/my_product/etc/extension/sys_graphic_enhancement_config.json build/portrom/images/my_product/etc/extension/
 fi
 
+# Clean up donor-only game/GPU/VIP configs that crash SM8250 / GT Neo 3T
+rm -rf build/portrom/images/my_product/etc/extension/sys_graphics_game_gpu_control_panel.json
+rm -rf build/portrom/images/my_product/etc/extension/sys_gamespace_function.json
+rm -rf build/portrom/images/my_product/etc/extension/sys_custom_osense_scene_event_config.xml
+rm -rf build/portrom/images/my_product/etc/extension/sys_bench_control_list.xml
+sed -i '/oplus.software.audio.super_volume_4x/d' build/portrom/images/my_product/etc/extension/com.oplus.oplus-feature-ext-bruce.xml 2>/dev/null
+sed -i '/oplus.software.systemui.pin_task/d' build/portrom/images/my_product/etc/extension/com.oplus.oplus-feature-ext-bruce.xml 2>/dev/null
+
+# Disable aggressive boot_monitor_service and phoenix rescue party that trigger automatic reboot/recovery
+rm -rf build/portrom/images/system_ext/etc/init/init.boot_monitor_service.rc
+rm -rf build/portrom/images/system_ext/bin/boot_monitor_service
+sed -i 's|service rbr_rescue_party|# service rbr_rescue_party|g' build/portrom/images/system_ext/etc/init/init.oplus.rootdir.rc 2>/dev/null
+sed -i 's|/system_ext/bin/phoenix_log_native_helper.sh|/system/bin/true|g' build/portrom/images/system_ext/etc/init/*.rc 2>/dev/null
+
+# Neutralize crashing subsys_daemon (proprietary donor SIM-lock daemon that crash-loops every 2s on Realme)
+cat << 'EOF_DISABLE_SUBSYS' > build/portrom/images/system_ext/etc/init/init.disable_subsys_daemon.rc
+service qti-modem-daemon-0 /system/bin/true
+    override
+    class hal
+    user root
+    group system
+    disabled
+
+service qti-modem-daemon-1 /system/bin/true
+    override
+    class hal
+    user root
+    group system
+    disabled
+EOF_DISABLE_SUBSYS
+
+# Directly stub the subsys_daemon binary in odm
+cat << 'EOF_STUB_SUBSYS' > build/portrom/images/odm/bin/hw/subsys_daemon
+#!/vendor/bin/sh
+exit 0
+EOF_STUB_SUBSYS
+chmod 755 build/portrom/images/odm/bin/hw/subsys_daemon
+sed -i 's/start qti-modem-daemon-0/# start qti-modem-daemon-0/g' build/portrom/images/odm/etc/init/subsys_daemon.rc 2>/dev/null
+sed -i 's/start qti-modem-daemon-1/# start qti-modem-daemon-1/g' build/portrom/images/odm/etc/init/subsys_daemon.rc 2>/dev/null
+
+# Silence Debug/Verbose log spam and crash logs
+for p in product/etc/build.prop system_ext/etc/build.prop my_product/build.prop; do
+    if [[ -f "build/portrom/images/$p" ]] && ! grep -q "persist.log.tag" "build/portrom/images/$p"; then
+        echo "persist.log.tag=I" >> "build/portrom/images/$p"
+    fi
+done
+
+# SELinux AVC Denial Fixes
+for cil_file in build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.cil build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy_debug.cil build/portrom/images/vendor/etc/selinux/vendor_sepolicy.cil; do
+    if [[ -f "$cil_file" ]] && ! grep -q "hal_urcc_default" "$cil_file"; then
+        cat << 'EOF_SELINUX_RULES' >> "$cil_file"
+(allow vendor_hal_perf_default system_server (dir (search)))
+(allow hal_urcc_default hal_urcc_default (capability (sys_ptrace)))
+(allow platform_app vendor_display_prop (file (read getattr map open)))
+(allow mediaserver vendor_display_prop (file (read getattr map open)))
+(allow mediaserver vendor_default_prop (file (read getattr map open)))
+(allow system_suspend sysfs (file (read getattr open)))
+(allow oplus_wifi_aidl_service oplus_rf_proc (file (read getattr open)))
+EOF_SELINUX_RULES
+    fi
+done
+
+# Native Lock-Screen, Capsule & AOD Lyrics and SystemUI optimizations already handled in main build step
+
 if [[ $(cat build/baserom/images/my_product/build.prop | grep "ro.oplus.audio.effect.type" | cut -d "=" -f 2) == "dolby" ]] ;then
 blue "修复杜比音效+多应用音量调节 SM8250/SM8350" "Fix Dolby + App Specific volume adjustment for SM8250/SM8350"
      #cp $source_dolby_lib build/portrom/images/system_ext/lib64/
      cp build/baserom/images/my_product/etc/permissions/oplus.product.features_dolby_stereo.xml build/portrom/images/my_product/etc/permissions/oplus.product.features_dolby_stereo.xml
+     if [[ -f build/baserom/images/my_product/etc/com.dolby_v3_6.daxservice.xml ]]; then
+         cp -rf build/baserom/images/my_product/etc/com.dolby_v3_6.daxservice.xml build/portrom/images/my_product/etc/
+     fi
      if ensure_resource_available "devices/common/dolby_fix.zip"; then
          unzip -o devices/common/dolby_fix.zip -d build/portrom/images/ 
      fi
@@ -1747,12 +2934,113 @@ cp -rf build/baserom/images/my_product/etc/fusionlight_profile/*  build/portrom/
 # Fix game audio issue on 15.0.2 (13t)
 
 
+
 sed -i "/persist.vendor.display.pxlw.iris_feature=.*/d" build/portrom/images/my_product/etc/bruce/build.prop
 
+# Apply automated my_product animation-stall and display fixes
+if [[ -d "${work_dir}/build/portrom/images/my_product" ]]; then
+    blue "正在自动修复 my_product 动画卡死/背光/overlay..." "Applying automated my_product animation, backlight, and overlay fixes..."
+    python3 - "${work_dir}/build/portrom/images/my_product" << 'EOF_MYPRODUCT'
+import os, sys, shutil
+
+target_dir = sys.argv[1]
+if os.path.exists(target_dir):
+    clean_bench_xml = """<?xml version="1.0" encoding="utf-8"?>
+<filter-conf>
+    <version>20260706</version>
+    <filter-name>sys_bench_control_list</filter-name>
+</filter-conf>
+"""
+    for bp in [
+        os.path.join(target_dir, "etc", "extension", "sys_bench_control_list.xml"),
+        os.path.join(target_dir, "etc", "sys_bench_control_list.xml"),
+    ]:
+        if os.path.exists(os.path.dirname(bp)):
+            with open(bp, "w", encoding="utf-8") as f:
+                f.write(clean_bench_xml)
+
+    bad_features = [
+        "oplus.software.display.dcbacklight_support",
+        "oplus.software.audio.audiox_support",
+    ]
+    permissions_dir = os.path.join(target_dir, "etc", "permissions")
+    if os.path.exists(permissions_dir):
+        for root, dirs, files in os.walk(permissions_dir):
+            for file in files:
+                if file.endswith(".xml"):
+                    xml_path = os.path.join(root, file)
+                    try:
+                        with open(xml_path, "r", encoding="utf-8", errors="ignore") as f:
+                            lines = f.readlines()
+                        new_lines = [l for l in lines if not any(feat in l for feat in bad_features)]
+                        if len(new_lines) != len(lines):
+                            with open(xml_path, "w", encoding="utf-8") as f:
+                                f.writelines(new_lines)
+                    except Exception:
+                        pass
+
+    cust_dir = os.path.join(target_dir, "cust")
+    if os.path.exists(cust_dir):
+        for root, dirs, files in os.walk(cust_dir):
+            for d in list(dirs):
+                if d == "overlay":
+                    try:
+                        shutil.rmtree(os.path.join(root, d))
+                        dirs.remove(d)
+                    except Exception:
+                        pass
+
+    for prop_file in [
+        os.path.join(target_dir, "build.prop"),
+        os.path.join(target_dir, "etc", "bruce", "build.prop"),
+    ]:
+        if os.path.exists(prop_file):
+            try:
+                with open(prop_file, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = f.readlines()
+                new_lines = [
+                    l for l in lines 
+                    if not any(k in l for k in [
+                        "ro.lcd.backlight.samsung_tenbit", 
+                        "persist.vendor.display.pxlw.iris_feature",
+                    ])
+                ]
+                if len(new_lines) != len(lines):
+                    with open(prop_file, "w", encoding="utf-8") as f:
+                        f.writelines(new_lines)
+            except Exception:
+                pass
+
+    if os.path.exists(cust_dir):
+        in_dir = os.path.join(cust_dir, "IN")
+        os.makedirs(in_dir, exist_ok=True)
+        in_build_prop = os.path.join(in_dir, "build.prop")
+        if not os.path.exists(in_build_prop):
+            with open(in_build_prop, "w", encoding="utf-8") as f:
+                f.write("persist.sys.oplus.bt.chre_ble_scan=true\npersist.sys.oplus.region=IN\n")
+
+    for root, dirs, files in os.walk(target_dir):
+        for f in files:
+            if f.endswith(".xml") or f.endswith(".prop") or f.endswith(".txt"):
+                path = os.path.join(root, f)
+                try:
+                    with open(path, "rb") as fp:
+                        head = fp.read(3)
+                    if head == b"\xef\xbb\xbf":
+                        with open(path, "rb") as fp:
+                            data = fp.read()
+                        with open(path, "wb") as fp:
+                            fp.write(data[3:])
+                except Exception:
+                    pass
+    print("[+] my_product animation-stall and display fixes applied successfully!")
+EOF_MYPRODUCT
+fi
+
 if grep -q "ro.build.version.oplusrom.display" build/portrom/images/my_manifest/build.prop;then
-    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | Ported By 🅱🆃/' build/portrom/images/my_manifest/build.prop
+    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | ~Shivv/' build/portrom/images/my_manifest/build.prop
 else
-    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | Ported By 🅱🆃/' build/portrom/images/my_product/etc/bruce/build.prop
+    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | ~Shivv/' build/portrom/images/my_product/etc/bruce/build.prop
 fi
 
 if [[ $portIsRealmeUI == true ]]; then
@@ -1850,6 +3138,18 @@ fi
 
 add_prop_v2 "ro.oplus.game.camera.support_1_0" "true"
 add_prop_v2 "ro.oplus.audio.quiet_start" "true"
+add_prop_v2 "ro.mediaserver.64b.enable" "true"
+add_prop_v2 "persist.sys.boot_monitor.mode" "disabled"
+add_prop_v2 "persist.sys.phoenix.disabled" "true"
+add_prop_v2 "persist.sys.enable_rescue" "false"
+add_prop_v2 "persist.device_config.configuration.disable_rescue_party" "true"
+add_prop_v2 "ro.hw_timeout_multiplier" "2"
+if ! grep -q "ro.mediaserver.64b.enable" build/portrom/images/system/system/build.prop 2>/dev/null; then
+    echo "ro.mediaserver.64b.enable=true" >> build/portrom/images/system/system/build.prop
+fi
+if [[ -f build/portrom/images/system/system/bin/mediaserver64 && ! -e build/portrom/images/system/system/bin/mediaserver ]]; then
+    ln -sf mediaserver64 build/portrom/images/system/system/bin/mediaserver
+fi
 if [[ $portIsOOS == "true" ]];then
     remove_prop_v2 "ro.oplus.camera.quickshare.support" force
 fi
@@ -1857,7 +3157,7 @@ fi
 if [[ $port_android_version -lt 16 ]];then
 
     if [[ $base_device_family == "OPSM8250" ]] || [[ $base_device_family == "OPSM8350" ]];then
-        add_prop_v2 "persist.sys.oplus.anim_level" "2"
+        add_prop_v2 "persist.sys.oplus.anim_level" "1"
     else
         add_prop_v2 "persist.sys.oplus.anim_level" "1"
     fi
@@ -1927,15 +3227,12 @@ oplus_features=(
     "oplus.video.audio.volume.enhancement^视频音量增强" 
     "oplus.software.display.lux_small_debounce_expand_support"
     "oplus.hardware.display.no_bright_eyes_low_freq_strobe^低亮度屏闪"
-    "oplus.software.audio.super_volume_4x^400%超级音量"
     "oplus.software.radio.networkless_sms_support"
     "com.oplus.location.car_phone_connection"
-   "oplus.software.display.enhance_brightness_with_uidimming^LocalHDR"
     "oplus.software.adaptive_smooth_animation^山海通信网络引擎"
     "oplus.software.radio.ai_link_boost"
     "oplus.software.radio.ai_link_boost_notification"
     "oplus.software.radio.ai_link_boost_railway_notification"
-    "oplus.software.systemui.pin_task^钉到流体云"
     "oplus.software.radio.hfp_comm_shared_support^iPhone互联"
     "oplus.hardware.display.motion_sickness^晕动舒缓提示"
     "oplus.software.radio.nwpower_amc_special_sim"
@@ -1983,16 +3280,16 @@ app_features=(
     "com.oplus.battery.whitelist_vowifi^^args=\"boolean:true\""
     "com.oplus.battery.support.smart_refresh" # GT5Pro
     "com.oplus.battery.life.mode.notificate^^args=\"int:1\"" # 13T indicate if the device is support life mode 1.0：1 2.0：2 
-    "feature.support.game.AI_PLAY" #GT5Pro
-    "feature.support.game.AI_PLAY_version3" # GT5Pro
+    # "feature.support.game.AI_PLAY" #GT5Pro
+    # "feature.support.game.AI_PLAY_version3" # GT5Pro
 
     "feature.super_app_alive.support_min_ram^^args=\"int:12\""
     "feature.super_app_alive.support_flag^^args=\"int:15\""
-    "feature.super_alive_game.support^^args=\"int:1\""
+    # "feature.super_alive_game.support^^args=\"int:1\""
     "feature.super_settings_smart_touch.support^隔膜触控V1"
     "com.android.launcher.folder_content_recommend_disable"
     "com.android.launcher.rm_disable_folder_footer_ad"
-    "feature.support.game.ASSIST_KEY"
+    # "feature.support.game.ASSIST_KEY"
     "oplus.software.vibration_custom"
     "com.oplus.smartmediacontroller.lss_assistant_enable^侧边栏声音分轨助手"
     # "com.android.incallui.share_screen_and_touch_cmd_support^电话触摸分享与屏幕共享" 会导致OOS 拨打电话崩溃
@@ -2011,7 +3308,7 @@ app_features=(
     #ColorOS 16 new added
     "com.oplus.systemui.panoramic_aod.enable^AOD^args=\"boolean:true\""
     "oplus.software.disable_aod_all_day_mode^^args=\"boolean:false\""
-    "com.oplus.systemui.panoramic_aod_all_day_default_open.enable^^args=\"boolean:true\""
+    "com.oplus.systemui.panoramic_aod_all_day_default_open.enable^^args=\"boolean:false\""
     "com.oplus.systemui.panoramic_aod_all_day.enable^^args=\"boolean:true\""
     "oplus_keyguard_panoramic_aod_all_day_support^^args=\"boolean:true\""
     "com.oplus.securityguard.sample.feature_enable^安全管家相关^args=\"boolean:true\""
@@ -2020,12 +3317,14 @@ app_features=(
     "os.graphic.gallery.collage.livephoto^^args=\"boolean:true\""
     "com.android.systemui.qs_deform_enable^^args=\"boolean:true\""
     "com.oplus.wallpapers.ai_camera_movement^^args=\"boolean:true\""
-    "com.oplus.wallpapers.livephoto_wallpaper_support_hdr^^args=\"boolean:true\""
     "com.oplus.wallpapers.livephoto_wallpaper_support_4k^^args=\"boolean:true\""
     "com.oplus.gallery3d.aihd_support"
     "os.graphic.gallery.collage.asset_bounds_break^出圈^args=\"boolean:true\""
     "os.graphic.gallery.collage.livephoto^^args=\"boolean:true\""
     "com.oplus.wallpapers.3d_wallpaper^3D壁纸^args=\"boolean:true\""
+    "com.oplus.wallpapers.weather_wallpaper^^args=\"boolean:true\""
+    "com.oplus.wallpapers.mountain_weather^^args=\"boolean:true\""
+    "os.personalization.wallpaper.weather.enable^^args=\"boolean:true\""
     "com.oplus.aipaint^^args=\"boolean:true\""
     "com.oplus.aipaint.function_switch^^args=\"boolean:true\""
 
@@ -2163,8 +3462,7 @@ remove_feature  "oplus.software.vibration_threestage_key"
 remove_feature "oppo.common.support.curved.display"
 remove_feature "oplus.feature.largescreen"
 remove_feature "oplus.feature.largescreen.land"
-remove_feature "oplus.software.audio.audioeffect_support"
-remove_feature "oplus.software.audio.audiox_support"
+remove_feature "oplus.software.audio.audiox_support" "force"
 remove_feature "oppo.breeno.three.words.support"
 remove_feature "oplus.software.vibrator_qcom_lmvibrator"
 remove_feature "oplus.hardware.vibrator_style_switch"
@@ -2374,9 +3672,27 @@ fi
  fi
 
 
-if [[ -d build/baserom/images/my_product/etc/vibrator ]];then
+# Vibrator waveforms
+if [[ -f devices/${base_product_device}/vibrator.zip ]]; then
+    echo "Extracting vibrator config from devices/${base_product_device}/vibrator.zip to my_product/etc/..."
+    unzip -q -o devices/${base_product_device}/vibrator.zip -d build/portrom/images/my_product/etc/
+elif [[ -f devices/common/vibrator.zip ]]; then
+    echo "Extracting vibrator config from devices/common/vibrator.zip to my_product/etc/..."
+    unzip -q -o devices/common/vibrator.zip -d build/portrom/images/my_product/etc/
+elif [[ -d build/baserom/images/my_product/etc/vibrator ]];then
     rm -rfv build/portrom/images/my_product/etc/vibrator
     cp -rfv build/baserom/images/my_product/etc/vibrator build/portrom/images/my_product/etc/
+fi
+
+# Stock audio resources
+if [[ -d build/portrom/images/my_stock/media ]]; then
+    if [[ -f devices/${base_product_device}/audio.zip ]]; then
+        echo "Extracting audio resources from devices/${base_product_device}/audio.zip to my_stock/media/..."
+        unzip -q -o devices/${base_product_device}/audio.zip "audio/*" -d build/portrom/images/my_stock/media/
+    elif [[ -f devices/common/audio.zip ]]; then
+        echo "Extracting audio resources from devices/common/audio.zip to my_stock/media/..."
+        unzip -q -o devices/common/audio.zip "audio/*" -d build/portrom/images/my_stock/media/
+    fi
 fi
 
 
@@ -2519,7 +3835,232 @@ if  [[ "${base_product_device}" == "OnePlus9Pro" ]] ||[[ "${base_product_device}
     echo -e "\n[FeatureTorch]\n    isSupportTorchStrengthLevel = TRUE\n    maxStrengthLevel = 4\n    defaultStrengthLevel = 4\n " >> build/portrom/images/odm/etc/camera/CameraHWConfiguration.config
 fi
 
-if [[ ${port_android_version} == 16 ]] && [[ ${base_android_version} -lt 15 ]];then
+
+# Fix SystemUI Bluetooth runtime permissions
+for perm_xml in build/portrom/images/system_ext/etc/permissions/*.xml; do
+    if grep -q 'package="com.android.systemui"' "$perm_xml" && ! grep -q 'android.permission.BLUETOOTH_CONNECT' "$perm_xml"; then
+        sed -i '/BLUETOOTH_PRIVILEGED/a \        <permission name="android.permission.BLUETOOTH"/>\
+        <permission name="android.permission.BLUETOOTH_ADMIN"/>\
+        <permission name="android.permission.BLUETOOTH_CONNECT"/>\
+        <permission name="android.permission.BLUETOOTH_SCAN"/>\
+        <permission name="android.permission.BLUETOOTH_ADVERTISE"/>' "$perm_xml"
+    fi
+done
+
+if [[ "${base_product_device}" == "RE54E4L1" ]] || [[ "${base_product_device}" == "RMX3371" ]]; then
+    # -------------------------------------------------------------
+    # 4. GT Neo 3T Display Brightness Curve Fix (2047 Levels, No Apollo)
+    #    & Purge HDR / 4x Volume / Pin Task
+    # -------------------------------------------------------------
+    blue "配置 GT Neo 3T 原生 2047 阶屏幕亮度曲线并清理 HDR/Apollo..." "Configuring GT Neo 3T native 2047-level brightness & purging HDR/Apollo..."
+    for pfile in build/portrom/images/my_product/build.prop build/portrom/images/my_product/etc/bruce/build.prop; do
+        if [[ -f "$pfile" ]]; then
+            # Strip all Apollo brightness scaling
+            sed -i '/ro.oplus.display.brightness.apollo/d' "$pfile"
+            sed -i '/ro.display.brightness.apollo/d' "$pfile"
+            sed -i '/persist.brightness.apollo/d' "$pfile"
+            sed -i '/ro.display.brightness.hbm_xs/d' "$pfile"
+            sed -i '/ro.display.brightness.mode.exp.per_20/d' "$pfile"
+            # Strip all HDR properties
+            sed -i '/persist.sys.feature.localhdr/d' "$pfile"
+            sed -i '/persist.sys.feature.uhdr/d' "$pfile"
+            sed -i '/persist.sys.feature.support.edrlistener/d' "$pfile"
+            # Fix curve name from powersaving to default
+            sed -i 's/ro.display.brightness.curve.name=powersaving/ro.display.brightness.curve.name=default/g' "$pfile"
+        fi
+    done
+
+    # Strip 4x volume and pin task from extension XMLs
+    sed -i '/oplus.software.audio.super_volume_4x/d' build/portrom/images/my_product/etc/extension/*.xml 2>/dev/null
+    sed -i '/oplus.software.systemui.pin_task/d' build/portrom/images/my_product/etc/extension/*.xml 2>/dev/null
+    sed -i '/oplus.software.display.enhance_brightness_with_uidimming/d' build/portrom/images/my_product/etc/extension/*.xml 2>/dev/null
+
+    # Remove donor-only panel brightness curves absent from baserom so samsung1024.xml is not shadowed
+    for donor_disp_cfg in \
+        display_brightness_config_P_3.xml \
+        multimedia_display_brightness_config.xml \
+        display_apollo_list_AA634_P_3_A0036_dsc_cmd_mode_panel.xml \
+        display_brightness_app_list.xml \
+        p_3_a0036_sensor_lock.xml; do
+        if [[ ! -f "build/baserom/images/my_product/vendor/etc/${donor_disp_cfg}" ]]; then
+            rm -rf "build/portrom/images/my_product/vendor/etc/${donor_disp_cfg}"
+        fi
+    done
+
+    # Rescale display_brightness_config_samsung1024.xml to 2047 normal / 4095 HBM (min=15)
+    if [[ -f build/portrom/images/my_product/vendor/etc/display_brightness_config_samsung1024.xml ]]; then
+        python3 - << 'PYEOF_2047'
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+dst_xml = Path("build/portrom/images/my_product/vendor/etc/display_brightness_config_samsung1024.xml")
+src_xml = Path("build/baserom/images/my_product/vendor/etc/display_brightness_config_samsung1024.xml")
+if not src_xml.exists():
+    src_xml = dst_xml
+
+tree = ET.parse(src_xml)
+bt = tree.getroot().find(".//brightness_table")
+if bt is not None and len(bt.findall("level")) > 4096:
+    kernel_map = {}
+    for elem in bt.findall("level"):
+        parts = elem.text.strip().split(",")
+        k = int(parts[1])
+        if k not in kernel_map:
+            kernel_map[k] = (float(parts[2]), float(parts[3]))
+    known_ks = sorted(kernel_map.keys())
+    full_entries = []
+    for k in range(4096):
+        if k in kernel_map:
+            nit, gamma = kernel_map[k]
+        else:
+            lo = max(x for x in known_ks if x < k)
+            hi = min(x for x in known_ks if x > k)
+            t = (k - lo) / (hi - lo)
+            nit = kernel_map[lo][0] + t * (kernel_map[hi][0] - kernel_map[lo][0])
+            gamma = kernel_map[lo][1] + t * (kernel_map[hi][1] - kernel_map[lo][1])
+        full_entries.append(f"    <level>{k},{k},{nit:.7g},{gamma:.6g}</level>")
+    header = """<?xml version="1.0" encoding="UTF-8"?>
+<root>
+    <!-- add for RUS brightness configurations. -->
+    <version>20220810</version>
+
+    <!-- add for lux tables mode.  -->
+    <lux_table_mode>8</lux_table_mode>
+
+    <!-- add for hbm lux tables mode.  -->
+    <hbm_lux_table_mode>8</hbm_lux_table_mode>
+
+    <!-- add for brightness level of nit look up tables.  -->
+    <brightness_table max="2047" min="15">
+"""
+    dst_xml.write_text(header + "\n".join(full_entries) + "\n</brightness_table>\n</root>\n")
+PYEOF_2047
+    fi
+
+    # Inject verified 2047-level display brightness mapping & usehwc=1
+    if [[ -f build/portrom/images/my_product/build.prop ]]; then
+        sed -i -E '/^(ro\.oplus\.display\.brightness\.(xs|ys|hbm_ys|default_brightness|normal_max_brightness|max_brightness|normal_min_brightness|min_light_in_dnm|remap|min_settings\.rm)|ro\.display\.brightness\.(brightness\.mode|new\.animation|mode\.exp\.per_20|curve\.name)|persist\.brightness\.apollo\.usehwc|persist\.sys\.oplus\.anim_level)=/d' build/portrom/images/my_product/build.prop
+        cat << 'EOF_BRIGHTNESS' >> build/portrom/images/my_product/build.prop
+
+# Verified 2047-level Brightness Mapping (min=15, max=2047, HBM=4095)
+persist.brightness.apollo.usehwc=1
+ro.display.brightness.brightness.mode=1
+ro.display.brightness.new.animation=1
+ro.oplus.display.brightness.normal_min_brightness=15
+ro.oplus.display.brightness.normal_max_brightness=2047
+ro.oplus.display.brightness.default_brightness=1024
+ro.display.brightness.mode.exp.per_20=410
+ro.oplus.display.brightness.min_settings.rm=1,1,25,15.0,2.5#0
+persist.sys.oplus.anim_level=1
+persist.sys.oplus.gpu_panel.disable=true
+persist.vendor.qspm.enable=false
+EOF_BRIGHTNESS
+    fi
+
+    # -------------------------------------------------------------
+    # 1. SM8250 3-Cluster Power Profile (Fixes OStats CpuCalc Crashes & Battery Capacity)
+    # -------------------------------------------------------------
+    target_power_profile=""
+    if [[ -f "devices/${base_product_device}/power_profile.xml" ]]; then
+        target_power_profile="devices/${base_product_device}/power_profile.xml"
+    elif [[ -f "devices/common/power_profile_sm8250.xml" ]]; then
+        target_power_profile="devices/common/power_profile_sm8250.xml"
+    fi
+
+    if [[ -n "$target_power_profile" ]]; then
+        blue "正在部署 SM8250 3-Cluster (4+3+1) 电源配置文件..." "Deploying SM8250 3-cluster (4+3+1) power profile..."
+        mkdir -p build/portrom/images/my_product/etc/power_profile
+        cp -rf "$target_power_profile" build/portrom/images/my_product/etc/power_profile/power_profile.xml
+        for pxml in build/portrom/images/my_product/cust/*/etc/power_profile/power_profile.xml; do
+            if [[ -f "$pxml" ]]; then
+                cp -rf "$target_power_profile" "$pxml"
+            fi
+        done
+    fi
+
+    # -------------------------------------------------------------
+    # 1.1 Latest Dolby AudioEffectCenter Deployment
+    # -------------------------------------------------------------
+    if [[ -d "devices/common/AudioEffectCenter" && -d "build/portrom/images/my_product/app" ]]; then
+        blue "正在部署最新 Dolby AudioEffectCenter..." "Deploying latest Dolby AudioEffectCenter..."
+        rm -rf build/portrom/images/my_product/app/AudioEffectCenter
+        cp -rf devices/common/AudioEffectCenter build/portrom/images/my_product/app/
+        rm -rf build/portrom/images/my_product/app/AudioEffectCenter/oat
+        if [[ -f "build/portrom/images/my_product/build.prop" ]]; then
+            sed -i 's/ro.vendor.dolby.dax.version=.*/ro.vendor.dolby.dax.version=DAX3_3.8.5.20_r1/g' build/portrom/images/my_product/build.prop
+        fi
+    fi
+
+    # -------------------------------------------------------------
+    # 2. Nuke com.oplus.subsys (SubsystemApp) to stop 16-thread binder starvation
+    # -------------------------------------------------------------
+    if [[ -d "build/portrom/images/system_ext/app/SubsystemApp" ]]; then
+        blue "清理非原生 SubsystemApp 以防 Binder 线程饥饿..." "Nuking SubsystemApp to prevent binder starvation..."
+        rm -rf build/portrom/images/system_ext/app/SubsystemApp
+        if [[ -f build/portrom/images/config/system_ext_fs_config ]]; then
+            sed -i '/SubsystemApp/d' build/portrom/images/config/system_ext_fs_config
+        fi
+    fi
+
+    # -------------------------------------------------------------
+    # 3. SM8250 Dex2oat64 8-Core & Cortex-A77 Build Properties
+    # -------------------------------------------------------------
+    if [[ -f build/portrom/images/system/system/build.prop ]]; then
+        if ! grep -q "dalvik.vm.boot-dex2oat-threads=8" build/portrom/images/system/system/build.prop; then
+            blue "配置 SM8250 Dex2oat64 多核编译参数..." "Configuring SM8250 Dex2oat64 multi-core compilation props..."
+            cat << 'EOF_DEX2OAT' >> build/portrom/images/system/system/build.prop
+
+# SM8250 Dex2oat64 Multi-Core & Cortex-A77 Optimizations
+dalvik.vm.dex2oat64.enabled=true
+dalvik.vm.isa.arm64.variant=cortex-a77
+dalvik.vm.isa.arm64.features=default
+dalvik.vm.boot-dex2oat-threads=8
+dalvik.vm.boot-dex2oat-cpu-set=0,1,2,3,4,5,6,7
+dalvik.vm.image-dex2oat-threads=8
+dalvik.vm.image-dex2oat-cpu-set=0,1,2,3,4,5,6,7
+dalvik.vm.dex2oat-threads=6
+dalvik.vm.dex2oat-cpu-set=0,1,2,3,4,5
+dalvik.vm.background-dex2oat-threads=2
+dalvik.vm.background-dex2oat-cpu-set=0,1
+pm.dexopt.first-boot=speed-profile
+pm.dexopt.boot-after-ota=speed-profile
+pm.dexopt.install=speed-profile
+pm.dexopt.bg-dexopt=speed-profile
+dalvik.vm.systemuicompilerfilter=speed
+pm.dexopt.systemui=speed
+EOF_DEX2OAT
+        fi
+    fi
+
+    blue "配置 GT Neo 3T 手电筒亮度控制服务..." "Configuring GT Neo 3T flashlight brightness service..."
+    mkdir -p build/portrom/images/system_ext/etc/init
+    cat << 'EOF_TORCH_RC' > build/portrom/images/system_ext/etc/init/init.torch_slider.rc
+on boot
+    chmod 0666 /sys/class/leds/led:torch_0/brightness
+    chmod 0666 /sys/class/leds/led:torch_1/brightness
+    chmod 0666 /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_0/brightness
+    chmod 0666 /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_1/brightness
+
+on property:sys.boot_completed=1
+    chmod 0666 /sys/class/leds/led:torch_0/brightness
+    chmod 0666 /sys/class/leds/led:torch_1/brightness
+    chmod 0666 /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_0/brightness
+    chmod 0666 /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_1/brightness
+
+on property:persist.sys.torch.level=*
+    exec u:r:init:s0 root root -- /system/bin/sh -c "echo ${persist.sys.torch.level} > /sys/class/leds/led:torch_0/brightness; echo ${persist.sys.torch.level} > /sys/class/leds/led:torch_1/brightness"
+    write /sys/class/leds/led:torch_0/brightness ${persist.sys.torch.level}
+    write /sys/class/leds/led:torch_1/brightness ${persist.sys.torch.level}
+    write /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_0/brightness ${persist.sys.torch.level}
+    write /sys/devices/platform/soc/c440000.qcom,spmi/spmi-0/spmi0-05/c440000.qcom,spmi:qcom,pm8150l@5:qcom,leds@d300/leds/led:torch_1/brightness ${persist.sys.torch.level}
+
+EOF_TORCH_RC
+    if [[ -f build/portrom/images/config/system_ext_fs_config ]] && ! grep -q 'init.torch_slider.rc' build/portrom/images/config/system_ext_fs_config; then
+        echo 'system_ext/etc/init/init.torch_slider.rc 0 0 0644' >> build/portrom/images/config/system_ext_fs_config
+    fi
+fi
+
+if [[ ${port_android_version} == 16 || ${port_android_version} == 17 ]] && [[ ${base_android_version} -lt 15 ]];then
     rm -rf build/portrom/images/system_ext/priv-app/com.qualcomm.location
     #remove_feature "oplus.software.display.dcbacklight_support" force
 if ensure_resource_available "devices/common/nfc_fix_a16_v2.zip"; then
@@ -2536,13 +4077,146 @@ fi
         fi
     fi
 
-    if [[ -f build/portrom/images/my_product/cust/CN/etc/power_profile/power_profile.xml ]];then
-        cp -rf build/portrom/images/odm/etc/power_profile/power_profile.xml build/portrom/images/my_product/cust/CN/etc/power_profile/
-    fi
+# (power_profile moved to unconditional device block below)
 
     #camera fix
     echo "vendor.audio.c2.preferred=true" >> build/portrom/images/vendor/build.prop
     echo "vendor.audio.hdr.record.enable=false" >> build/portrom/images/vendor/build.prop
+
+    # GT Neo 3T / SM8250 Camera 5.0 Master Filters & Sensor ODM Fix
+    if [[ "${base_product_device}" == "RE54E4L1" || "${base_product_device}" == "RMX3371" ]] && [[ -d "build/portrom/images/odm" ]]; then
+        blue "正在自动部署 GT Neo 3T Camera 5.0 算法库与传感器配置..." "Deploying GT Neo 3T Camera 5.0 algo libs and sensor configs..."
+        python3 - "${work_dir}" << 'EOF_DEPLOY_ODM'
+import os, sys, zipfile, shutil
+
+work_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+odm_dir = os.path.join(work_dir, "build", "portrom", "images", "odm")
+if not os.path.isdir(odm_dir):
+    sys.exit(0)
+
+zip_9pro = os.path.join(work_dir, "OnePlus9Pro_camera5.0-fix_odm.zip")
+zip_neo = os.path.join(work_dir, "config.zip")
+merged_dir = os.path.join(work_dir, "merged_configs")
+dev_config_dir = os.path.join(work_dir, "devices", "RE54E4L1", "overlay", "odm", "etc", "camera", "config")
+
+lib_targets = {
+    'odm/lib64/libPreviewDecisionOld.so',
+    'odm/lib64/libAlgoInterface.so',
+    'odm/lib64/libAlgoProcess.so',
+    'odm/lib64/libFilterWrapper.so',
+    'odm/lib64/libaideblur.so',
+    'odm/lib64/libmsnativefilter.so',
+    'odm/lib/libPreviewDecisionOld.so',
+    'odm/lib/libAlgoInterface.so',
+    'odm/lib/libAlgoProcess.so',
+    'odm/lib/libextendfile.so',
+    'odm/lib/libmsnativefilter.so',
+    'odm/etc/init/init.camera_process.rc',
+}
+asset_prefixes = [
+    'odm/etc/camera/meishe_lut/',
+    'odm/etc/camera/filters_lut/',
+    'odm/etc/camera/livephoto_coverenhancer/',
+    'odm/etc/camera/selfbokehParam.json',
+    'odm/etc/camera/selfbokehmodel.bin',
+]
+
+if os.path.isfile(zip_9pro):
+    print("  [+] Deploying Camera 5.0 libraries and Master filters LUTs from 9Pro...")
+    with zipfile.ZipFile(zip_9pro, 'r') as z:
+        for info in z.infolist():
+            if info.filename.endswith('/'): continue
+            take = (info.filename in lib_targets) or any(info.filename.startswith(pfx) or info.filename == pfx for pfx in asset_prefixes)
+            if take:
+                rel = info.filename[len('odm/'):]
+                dest = os.path.join(odm_dir, rel)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(info.filename) as src, open(dest, 'wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                os.chmod(dest, 0o644)
+
+dest_cfg = os.path.join(odm_dir, "etc", "camera", "config")
+os.makedirs(dest_cfg, exist_ok=True)
+src_cfg_dir = None
+if os.path.isdir(dev_config_dir):
+    src_cfg_dir = dev_config_dir
+elif os.path.isdir(merged_dir):
+    src_cfg_dir = merged_dir
+
+if src_cfg_dir:
+    print(f"  [+] Deploying GT Neo 3T camera sensor calibration configs from {src_cfg_dir}...")
+    for f in os.listdir(src_cfg_dir):
+        s = os.path.join(src_cfg_dir, f)
+        d = os.path.join(dest_cfg, f)
+        if os.path.isfile(s):
+            shutil.copy2(s, d)
+            os.chmod(d, 0o644)
+elif os.path.isfile(zip_neo):
+    print("  [+] Extracting GT Neo 3T camera configs from config.zip...")
+    with zipfile.ZipFile(zip_neo, 'r') as z:
+        for info in z.infolist():
+            if info.filename.endswith('/'): continue
+            base = os.path.basename(info.filename)
+            d = os.path.join(dest_cfg, base)
+            with z.open(info.filename) as src, open(d, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+            os.chmod(d, 0o644)
+
+print("  [✓] Camera 5.0 algo engine and GT Neo 3T sensor configs deployed to ODM!")
+EOF_DEPLOY_ODM
+    fi
+
+
+    # Qualcomm SM8250 VoLTE & IMS Telephony fix:
+    if [[ -d build/baserom/images/system_ext/app/imssettings && -d build/portrom/images/system_ext/app ]]; then
+        cp -rf build/baserom/images/system_ext/app/imssettings build/portrom/images/system_ext/app/
+    fi
+    if [[ -d build/baserom/images/system_ext/app/ImsRcsService && -d build/portrom/images/system_ext/app ]]; then
+        cp -rf build/baserom/images/system_ext/app/ImsRcsService build/portrom/images/system_ext/app/
+    fi
+    if [[ -d build/baserom/images/system_ext/app/uceShimService && -d build/portrom/images/system_ext/app ]]; then
+        cp -rf build/baserom/images/system_ext/app/uceShimService build/portrom/images/system_ext/app/
+    fi
+    if [[ -f build/baserom/images/system_ext/etc/permissions/vendor.qti.ims.rcsservice.xml && -d build/portrom/images/system_ext/etc/permissions ]]; then
+        cp -f build/baserom/images/system_ext/etc/permissions/vendor.qti.ims.rcsservice.xml build/portrom/images/system_ext/etc/permissions/
+    fi
+    if [[ -f build/baserom/images/system_ext/lib64/libimscamera_jni.so && -d build/portrom/images/system_ext/lib64 ]]; then
+        cp -f build/baserom/images/system_ext/lib64/libimscamera_jni.so build/portrom/images/system_ext/lib64/
+    fi
+    if [[ -f devices/common/ims-hidl-android17.apk ]]; then
+        mkdir -p build/portrom/images/system_ext/priv-app/ims
+        cp -fp devices/common/ims-hidl-android17.apk build/portrom/images/system_ext/priv-app/ims/ims.apk
+        rm -rf build/portrom/images/system_ext/priv-app/ims/oat
+    elif [[ -d build/baserom/images/system_ext/priv-app/ims && -d build/portrom/images/system_ext/priv-app ]]; then
+        cp -rf build/baserom/images/system_ext/priv-app/ims build/portrom/images/system_ext/priv-app/
+    fi
+
+    # OSense background swap thrashing fix (reduce standby battery drain & direct reclaim freeze):
+    if [[ -f build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml ]]; then
+        sed -i 's/<item name="swap\.switch" type="bool" value="true"\/>/<item name="swap\.switch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
+        sed -i 's/<item name="swap\.nandSwitch" type="bool" value="true"\/>/<item name="swap\.nandSwitch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
+        blue "已优化 OSense 内存策略：禁用后台 swap 换出抖动" "Optimized OSense memory policy: disabled idle swap thrashing"
+    fi
+
+    # ColorOS Athena RAM & Background process clamping:
+    for athena_cfg in "${work_dir}/build/portrom/images/my_product/etc/extension/feature_com.coloros.athena.xml" "${work_dir}/build/baserom/images/my_product/etc/extension/feature_com.coloros.athena.xml"; do
+        if [[ -f "${athena_cfg}" ]]; then
+            sed -i 's/12|64-8|48-6|32/12|64-8|48-6|22/g' "${athena_cfg}"
+            blue "已优化 Athena 内存进程池：6GB档位收敛为22个后台缓存进程" "Optimized Athena RAM pool: clamped 6GB tier to 22 cached processes"
+        fi
+    done
+
+    # Google Hotword Enrollment crash fix:
+    if [[ -d build/portrom/images/my_product/etc/permissions ]]; then
+        ln -sf /system/etc/permissions/com.android.hotwordenrollment.common.util.xml build/portrom/images/my_product/etc/permissions/com.android.hotwordenrollment.common.util.xml 2>/dev/null || true
+    fi
+    if [[ -f build/portrom/images/system/system/etc/init/hw/init.rc ]]; then
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/display/cpus#write /dev/cpuset/display/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/sf/cpus#write /dev/cpuset/sf/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/restricted/cpus#write /dev/cpuset/restricted/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/foreground/cpus#write /dev/cpuset/foreground/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/foreground_window/cpus#write /dev/cpuset/foreground_window/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+    fi
     if [[ $base_product_device == "OP4E3F" ]];then
         # Fix Find X3 Pro brightness
         sed -i "/ro.oplus.display.brightness.apollo*/d" build/portrom/images/my_product/build.prop
@@ -2763,7 +4437,7 @@ fi
 
 if ensure_resource_available "devices/common/hdr_fix.zip" && [[ $base_android_version -le 14 ]];then
     unzip -o devices/common/hdr_fix.zip -d build/portrom/images/
-    echo "persist.sys.feature.uhdr.support=true" >> build/portrom/images/my_product/etc/bruce/build.prop
+    # (uhdr removed)
 fi
 
 
@@ -2982,7 +4656,12 @@ else
 fi
 
 green "Super大小为${superSize}" "Super image size: ${superSize}"
+auto_fix_framework_and_dex || exit 1
+
 green "开始打包镜像" "Packing img"
+if [[ "${ONLY_SYSTEM}" == "1" || "${ONLY_PARTITIONS}" == "system" ]]; then
+    super_list="system"
+fi
 for pname in ${super_list};do
     if [ -d "build/portrom/images/$pname" ];then
         thisSize="$(port_tree_size_bytes "build/portrom/images/${pname}")" || exit 1
@@ -3028,6 +4707,11 @@ for pname in ${super_list};do
     fi
 done
 
+if [[ "${ONLY_SYSTEM}" == "1" ]]; then
+    rm -f -- fstype.txt
+    green "System-only 模式打包完成: build/portrom/images/system.img" "System-only packing complete: build/portrom/images/system.img"
+    exit 0
+fi
 
 rm -f -- fstype.txt
 
@@ -3055,6 +4739,10 @@ fi
 
 if [[ -f devices/${base_product_device}/odm.img ]]; then
   cp -rfv devices/${base_product_device}/odm.img build/portrom/images/
+fi
+
+if [[ -f devices/${base_product_device}/vendor.img ]]; then
+  cp -rfv devices/${base_product_device}/vendor.img build/portrom/images/
 fi
 
 if [[ -f devices/${base_product_device}/tz.img ]]; then

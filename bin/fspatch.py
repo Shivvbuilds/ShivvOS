@@ -75,7 +75,10 @@ def fs_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
         if " " in i:
             i = i.replace(" ", "*")
         if fs_file.get(i):
-            new_fs[i] = fs_file[i]
+            if "build.prop" in i or "default.prop" in i:
+                new_fs[i] = ["0", "0", "0644"]
+            else:
+                new_fs[i] = fs_file[i]
         else:
             if r_fs.get(i):
                 continue
@@ -105,6 +108,12 @@ def fs_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
                     gid = "0"
                 if ("/bin" in i) or ("/xbin" in i):
                     mode = "0755"
+                elif "speed_compile.sh" in i:
+                    mode = "0755"
+                    gid = "2000"
+                elif "speed_compile.sh" in i:
+                    mode = "0755"
+                    gid = "2000"
                 elif ".sh" in i:
                     mode = "0750"
                 else:
@@ -119,7 +128,10 @@ def fs_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
                 else:
                     gid = "0"
                     mode = "0755"
-                if ".sh" in i:
+                if "speed_compile.sh" in i:
+                    mode = "0755"
+                    gid = "2000"
+                elif ".sh" in i:
                     mode = "0750"
                 else:
                     for s in [

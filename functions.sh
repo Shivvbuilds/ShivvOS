@@ -31,6 +31,49 @@ _port::lower() {
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 
+# Batman-style terminal UI. Set PORT_NO_COLOR=1 for plain logs.
+PORT_RESET=$'\033[0m'
+PORT_CYAN=$'\033[1;36m'
+PORT_YELLOW=$'\033[1;33m'
+PORT_ORANGE=$'\033[38;5;208m'
+PORT_RED=$'\033[1;31m'
+
+banner() {
+    local c="${PORT_CYAN}" y="${PORT_YELLOW}" o="${PORT_ORANGE}" r="${PORT_RED}" z="${PORT_RESET}"
+    [[ "${PORT_NO_COLOR:-0}" == 1 ]] && c="" y="" o="" r="" z=""
+    printf '\n%s                 +------------------------+%s\n' "$c" "$z"
+    printf '%s                         ##  ##%s\n' "$y" "$z"
+    printf '%s                        #### ####%s\n' "$y" "$z"
+    printf '%s             ##############################%s\n' "$y" "$z"
+    printf '%s        ########################################%s\n' "$y" "$z"
+    printf '%s     ###########   ##################   ###########%s\n' "$o" "$z"
+    printf '%s   #########      ######  ######      #########%s\n' "$o" "$z"
+    printf '%s  #######       ######    ######       #######%s\n' "$o" "$z"
+    printf '%s     ######   ######   ########   ######   ######%s\n' "$o" "$z"
+    printf '%s       ######  ######  ########  ######  ######%s\n' "$r" "$z"
+    printf '%s          ###### ################ ######%s\n' "$r" "$z"
+    printf '%s             ########################%s\n' "$r" "$z"
+    printf '%s                ##################%s\n' "$r" "$z"
+    printf '%s                  ############%s\n' "$r" "$z"
+    printf '%s              - - -  B  A  T  M  A  N  - - -%s\n' "$c" "$z"
+    printf '%s                 T H E   D A R K   N I G H T%s\n' "$c" "$z"
+    printf '%s                 +------------------------+%s\n' "$c" "$z"
+    printf '%s                   SHIVVOS // COLOROS PORT%s\n' "$y" "$z"
+    printf '%s              "It\x27s not who I am underneath, but what I do..."%s\n\n' "$o" "$z"
+}
+
+
+
+
+
+sparkle() {
+    local c="${PORT_CYAN}" z="${PORT_RESET}"
+    [[ "${PORT_NO_COLOR:-0}" == 1 ]] && c="" z=""
+    printf "\n%s  ===[ %s ]================================%s\n\n" "$c" "$*" "$z"
+}
+
+
+
 # Define color output function
 error() {
     [[ -n "${PORT_LOG_FILE:-}" ]] && printf '[%s] [ERR] %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$*" >> "${PORT_LOG_FILE}" 2>/dev/null
@@ -211,7 +254,7 @@ APK_BACKEND="${APK_BACKEND:-apktool}"
 APK_BACKEND_OVERRIDES="${APK_BACKEND_OVERRIDES:-}"
 # Built-in safe defaults for APKs that often fail with apktool resource rebuild.
 # User rules in APK_BACKEND_OVERRIDES take precedence.
-APK_BACKEND_DEFAULT_OVERRIDES="${APK_BACKEND_DEFAULT_OVERRIDES:-OplusLauncher.apk=apkeditor,SystemUI.apk=apkeditor,Aod.apk=apkeditor,AIUnit.apk=apkeditor,HeyTapSpeechAssist.apk=apkeditor,OppoGallery2.apk=apkeditor,Battery.apk=apkeditor,Settings.apk=apkeditor}"
+APK_BACKEND_DEFAULT_OVERRIDES="${APK_BACKEND_DEFAULT_OVERRIDES:-OplusLauncher.apk=apkeditor,SystemUI.apk=apkeditor,Aod.apk=apkeditor,AIUnit.apk=apkeditor,HeyTapSpeechAssist.apk=apkeditor,OppoGallery2.apk=apkeditor,Battery.apk=apkeditor,Settings.apk=apkeditor,Wallpapers.apk=apkeditor}"
 
 resolve_backend_for_artifact() {
     local default_backend
@@ -341,6 +384,24 @@ apk_decode() {
                         ;;
                 esac
             done
+            python3 - "${input_file}" << 'EOF_DEX_NORM'
+import sys, zipfile, shutil
+p = sys.argv[1]
+try:
+    with zipfile.ZipFile(p, 'r') as zin:
+        needs_fix = any(it.filename.endswith('.dex') and len(zin.read(it.filename)) >= 8 and zin.read(it.filename)[4:7] in (b'040', b'041') for it in zin.infolist())
+    if needs_fix:
+        tmp = p + '.dnorm.tmp'
+        with zipfile.ZipFile(p, 'r') as zin, zipfile.ZipFile(tmp, 'w') as zout:
+            for it in zin.infolist():
+                d = zin.read(it.filename)
+                if it.filename.endswith('.dex') and len(d) >= 8 and d[4:7] in (b'040', b'041'):
+                    bd = bytearray(d); bd[4:8] = b'039\x00'; d = bytes(bd)
+                c_type = zipfile.ZIP_STORED if it.filename.endswith('.dex') else it.compress_type
+                zout.writestr(it.filename, d, compress_type=c_type)
+        shutil.move(tmp, p)
+except Exception: pass
+EOF_DEX_NORM
             java -jar bin/apktool/apktool.jar d -f "${input_file}" -o "${output_dir}" "${apktool_args[@]}" || return 1
             ;;
         apkeditor|*)
@@ -1139,10 +1200,19 @@ _port::pack_partition_erofs() {
     local out_img="$5"
     local tmp_img="${out_img}.tmp.$$"
     rm -f -- "${tmp_img}"
-    if ! mkfs.erofs -zlz4hc,12 --mount-point "${pname}" \
+
+    local mount_point="${pname}"
+    [[ "${mount_point:0:1}" != "/" ]] && mount_point="/${mount_point}"
+
+    local mkfs_bin="${PORT_ROOT:-${work_dir:-/home/Shivv/ShivvOS/coloros_port}}/bin/Linux/x86_64/mkfs.erofs"
+    if [[ ! -x "${mkfs_bin}" ]]; then
+        mkfs_bin="$(command -v mkfs.erofs)"
+    fi
+
+    if ! "${mkfs_bin}" -zlz4hc,9 -C 4096 --mount-point "${mount_point}" \
         --fs-config-file "${fs_cfg}" \
         --file-contexts "${file_ctx}" \
-        -T 1648635685 "${tmp_img}" "${src_dir}"; then
+        -T 1230768000 "${tmp_img}" "${src_dir}"; then
         rm -f -- "${tmp_img}"
         return 1
     fi
@@ -1978,6 +2048,11 @@ _port::patch_ims_stack_for_vndk30() {
         "framework/oat/arm64/qcrilhook.vdex.fsv_meta"
     )
 
+    if [[ ! -f "${ims_patch}" ]]; then
+        if [[ -f "${PORT_ROOT:-${PWD}}/bin/patch_ims_hidl.py" ]]; then
+            python3 "${PORT_ROOT:-${PWD}}/bin/patch_ims_hidl.py" || true
+        fi
+    fi
     [[ -f "${ims_patch}" ]] || return 0
     for vintf_root in "${vintf_roots[@]}"; do
         [[ -d "${vintf_root}" ]] || continue
@@ -1994,6 +2069,7 @@ _port::patch_ims_stack_for_vndk30() {
     for manifest in "${stale_oat[@]}"; do
         rm -f -- "${image_root}/system_ext/${manifest}" || return 1
     done
+    rm -rf -- "${image_root}/system_ext/priv-app/ims/oat" "${image_root}/system_ext/priv-app/qcrilmsgtunnel/oat" 
     blue "已启用 Qualcomm HIDL IMS 兼容包并清理旧 oat" \
         "Enabled the Qualcomm HIDL IMS compatibility APK and removed stale oat files"
 }
@@ -2455,6 +2531,12 @@ _port::postdata_patch_framework_vintf_compat() {
             "Installed the FCM 5 framework compatibility matrix"
     fi
 
+    # Ensure compatibility_matrix.6.xml is present and un-renamed
+    if [[ -f "devices/common/android17_compat/system/etc/vintf/compatibility_matrix.6.xml" ]]; then
+        cp -p "devices/common/android17_compat/system/etc/vintf/compatibility_matrix.6.xml" "${matrix_dir}/compatibility_matrix.6.xml"
+        rm -f "${matrix_dir}/compatibility_matrix.6.android17.xml"
+    fi
+
     # The reused vendor boots a 4.19.325 kernel.  A stock V17 FCM 5 matrix
     # only lists the Android R 5.4 kernel, so accepting FCM 5 alone is not
     # enough: VintfObject still rejects the build at boot.  Keep this narrow
@@ -2707,6 +2789,18 @@ _port::postdata_install_vendor_ueventd_compat() {
 _port::postdata_replace_audio_effect_center() {
     local images_root="$1"
     local backup_root="$2"
+    local target_dir="${images_root}/my_product/app/AudioEffectCenter"
+
+    local custom_aec="${PORT_ROOT:-${work_dir:-/home/Shivv/ShivvOS/coloros_port}}/devices/common/AudioEffectCenter"
+    if [[ -d "${custom_aec}" && -f "${custom_aec}/AudioEffectCenter.apk" ]]; then
+        rm -rf -- "${target_dir}"
+        mkdir -p "$(dirname "${target_dir}")"
+        cp -a -- "${custom_aec}" "${target_dir}"
+        green "已使用 devices/common/AudioEffectCenter 最新 Dolby 效果中心替换" \
+            "Replaced AudioEffectCenter with latest Dolby version from devices/common"
+        return 0
+    fi
+
     local source_img=""
     local source_type=""
     local extract_root=""

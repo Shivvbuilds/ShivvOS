@@ -4211,11 +4211,12 @@ EOF_DEPLOY_ODM
         ln -sf /system/etc/permissions/com.android.hotwordenrollment.common.util.xml build/portrom/images/my_product/etc/permissions/com.android.hotwordenrollment.common.util.xml 2>/dev/null || true
     fi
     if [[ -f build/portrom/images/system/system/etc/init/hw/init.rc ]]; then
+        # Blur & compositor smoothness: pin SurfaceFlinger, display, and window frames to Big/Prime cores (4-7)
         sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/display/cpus#write /dev/cpuset/display/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
         sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/sf/cpus#write /dev/cpuset/sf/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
-        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/restricted/cpus#write /dev/cpuset/restricted/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
-        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/foreground/cpus#write /dev/cpuset/foreground/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
         sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/foreground_window/cpus#write /dev/cpuset/foreground_window/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        # Standby power & EAS: foreground keeps full 0-7 access for EAS scaling; restrict throttled tasks to Little cores (0-3)
+        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/restricted/cpus#write /dev/cpuset/restricted/cpus 0-3#g' build/portrom/images/system/system/etc/init/hw/init.rc
     fi
     if [[ $base_product_device == "OP4E3F" ]];then
         # Fix Find X3 Pro brightness

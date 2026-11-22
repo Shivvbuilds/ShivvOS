@@ -3952,8 +3952,32 @@ ro.oplus.display.brightness.default_brightness=1024
 ro.display.brightness.mode.exp.per_20=410
 ro.oplus.display.brightness.min_settings.rm=1,1,25,15.0,2.5#0
 persist.sys.oplus.anim_level=1
+ro.oplus.anim_level=1
 persist.sys.oplus.gpu_panel.disable=true
 persist.vendor.qspm.enable=false
+
+# Flagship Gaussian Blur & Luminous Engine (v3.2)
+ro.oplus.gaussianlevel=3
+ro.launcher.blur.appLaunch=1
+persist.sys.oplus.material_blur_switch=true
+persist.sys.oplus.blur=true
+persist.sys.oplus.blur.enabled=true
+persist.sys.oplus.ui.blur=true
+persist.sys.oneplus.blur.enabled=1
+persist.sys.launcher.blur.support=true
+persist.sys.oplus.background.blur.enable=true
+persist.sys.oplus.wallpaper.blur.enable=true
+oplus.camera.cross.window.blur.support=true
+persist.sys.oplus.render.engine.quality=2
+debug.hwui.use_hint_manager=true
+debug.hwui.skip_empty_damage=true
+debug.hwui.use_partial_updates=true
+persist.vendor.touchboost.enable=true
+persist.sys.touch.smoothness=1
+persist.oplus.multimedia.smoother=1
+persist.vendor.perf.iop_v3.enable=true
+persist.vendor.perf.scroll_opt=true
+persist.vendor.perf.gestureflingboost.enable=true
 EOF_BRIGHTNESS
     fi
 

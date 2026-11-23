@@ -3038,9 +3038,9 @@ EOF_MYPRODUCT
 fi
 
 if grep -q "ro.build.version.oplusrom.display" build/portrom/images/my_manifest/build.prop;then
-    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | ~Shivv/' build/portrom/images/my_manifest/build.prop
+    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | Shivv/' build/portrom/images/my_manifest/build.prop
 else
-    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | ~Shivv/' build/portrom/images/my_product/etc/bruce/build.prop
+    sed -i '/^ro.build.version.oplusrom.display=/ s/$/ | Shivv/' build/portrom/images/my_product/etc/bruce/build.prop
 fi
 
 if [[ $portIsRealmeUI == true ]]; then

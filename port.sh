@@ -4027,6 +4027,19 @@ EOF_BRIGHTNESS
     fi
 
     # -------------------------------------------------------------
+    # 2.1 Nuke OPlus Telemetry, Logging & Diagnostic daemons (LogKit, QualityProtect, PowerMonitor)
+    # -------------------------------------------------------------
+    for deapp in LogKit OplusQualityProtect PowerMonitor; do
+        if [[ -d "build/portrom/images/system_ext/app/${deapp}" ]]; then
+            blue "清理后台遥测应用 ${deapp}..." "Nuking background telemetry app ${deapp}..."
+            rm -rf "build/portrom/images/system_ext/app/${deapp}"
+            if [[ -f build/portrom/images/config/system_ext_fs_config ]]; then
+                sed -i "/${deapp}/d" build/portrom/images/config/system_ext_fs_config
+            fi
+        fi
+    done
+
+    # -------------------------------------------------------------
     # 3. SM8250 Dex2oat64 8-Core & Cortex-A77 Build Properties
     # -------------------------------------------------------------
     if [[ -f build/portrom/images/system/system/build.prop ]]; then

@@ -4038,26 +4038,34 @@ EOF_BRIGHTNESS
     # -------------------------------------------------------------
     # 2.1 Nuke OPlus Telemetry, Logging & Diagnostic daemons (LogKit, QualityProtect, PowerMonitor)
     # -------------------------------------------------------------
-    for deapp in LogKit OplusQualityProtect PowerMonitor; do
-        if [[ -d "build/portrom/images/system_ext/app/${deapp}" ]]; then
-            blue "清理后台遥测应用 ${deapp}..." "Nuking background telemetry app ${deapp}..."
-            rm -rf "build/portrom/images/system_ext/app/${deapp}"
-            if [[ -f build/portrom/images/config/system_ext_fs_config ]]; then
-                sed -i "/${deapp}/d" build/portrom/images/config/system_ext_fs_config
-            fi
-        fi
+    for deapp in OplusLogKit LogKit OplusQualityProtect PowerMonitor; do
+        for ppart in my_product system_ext product system; do
+            for subdir in app priv-app; do
+                if [[ -d "build/portrom/images/${ppart}/${subdir}/${deapp}" ]]; then
+                    blue "清理后台遥测应用 ${ppart}/${subdir}/${deapp}..." "Nuking background telemetry app ${ppart}/${subdir}/${deapp}..."
+                    rm -rf "build/portrom/images/${ppart}/${subdir}/${deapp}"
+                    if [[ -f "build/portrom/images/config/${ppart}_fs_config" ]]; then
+                        sed -i "/${deapp}/d" "build/portrom/images/config/${ppart}_fs_config"
+                    fi
+                fi
+            done
+        done
     done
 
     # -------------------------------------------------------------
     # 2.1b Remove Google Messages (prefer native ColorOS Stock Mms)
     # -------------------------------------------------------------
-    if [[ -d "build/portrom/images/my_product/priv-app/Messages" ]]; then
-        blue "清理 Google Messages 以使用原生 ColorOS 短信..." "Removing Google Messages in favor of ColorOS Stock Mms..."
-        rm -rf "build/portrom/images/my_product/priv-app/Messages"
-        if [[ -f build/portrom/images/config/my_product_fs_config ]]; then
-            sed -i '/priv-app\/Messages/d' build/portrom/images/config/my_product_fs_config
-        fi
-    fi
+    for ppart in my_product product system system_ext; do
+        for subdir in app priv-app; do
+            if [[ -d "build/portrom/images/${ppart}/${subdir}/Messages" ]]; then
+                blue "清理 Google Messages 以使用原生 ColorOS 短信 (${ppart}/${subdir})..." "Removing Google Messages in favor of ColorOS Stock Mms (${ppart}/${subdir})..."
+                rm -rf "build/portrom/images/${ppart}/${subdir}/Messages"
+                if [[ -f "build/portrom/images/config/${ppart}_fs_config" ]]; then
+                    sed -i "/${subdir}\/Messages/d" "build/portrom/images/config/${ppart}_fs_config"
+                fi
+            fi
+        done
+    done
 
     # -------------------------------------------------------------
     # 2.2 Unconditional XEU Toolbox & Init Smoothness / Telemetry Nuke Init Script

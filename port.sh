@@ -4087,6 +4087,14 @@ EOF_BRIGHTNESS
     fi
 
     # -------------------------------------------------------------
+    # 2.3 Fix Incoming SMS Reception on ColorOS 17 (disable modem poweron optimization)
+    # -------------------------------------------------------------
+    if [[ -f "build/portrom/images/system_ext/etc/build.prop" ]]; then
+        blue "修复 ColorOS 17 接收短信问题 (persist.vendor.radio.poweron_opt=0)..." "Fixing ColorOS 17 incoming SMS reception (persist.vendor.radio.poweron_opt=0)..."
+        sed -i 's/persist.vendor.radio.poweron_opt=1/persist.vendor.radio.poweron_opt=0/g' build/portrom/images/system_ext/etc/build.prop
+    fi
+
+    # -------------------------------------------------------------
     # 3. SM8250 Dex2oat64 8-Core & Cortex-A77 Build Properties
     # -------------------------------------------------------------
     if [[ -f build/portrom/images/system/system/build.prop ]]; then

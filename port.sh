@@ -3978,6 +3978,15 @@ persist.oplus.multimedia.smoother=1
 persist.vendor.perf.iop_v3.enable=true
 persist.vendor.perf.scroll_opt=true
 persist.vendor.perf.gestureflingboost.enable=true
+
+# Sleep, Fast Doze & Telemetry Suppression
+persist.sys.assert.panic=false
+persist.sys.oplus.radiolog=0
+persist.sys.oidt.enable=0
+persist.sys.cameramonitor.enable=0
+persist.sys.oplus.camera.monitor.disable=1
+persist.sys.oplus.smart_standby=1
+persist.sys.oplus.energy.opt=1
 EOF_BRIGHTNESS
     fi
 
@@ -4038,6 +4047,25 @@ EOF_BRIGHTNESS
             fi
         fi
     done
+
+    # -------------------------------------------------------------
+    # 2.2 Unconditional XEU Toolbox & Init Smoothness / Telemetry Nuke Init Script
+    # -------------------------------------------------------------
+    if [[ -f "devices/common/xeutoolbox.zip" && -d "build/portrom/images/system_ext" ]]; then
+        blue "部署 XEU Toolbox 与流畅度/Fast Doze 开机脚本..." "Deploying XEU Toolbox & smoothness/Fast Doze init script..."
+        unzip -qo "devices/common/xeutoolbox.zip" -d "build/portrom/images/"
+        chmod 755 build/portrom/images/system_ext/xbin/resetprop 2>/dev/null || true
+        chmod 755 build/portrom/images/system_ext/xbin/xeu_toolbox 2>/dev/null || true
+        chmod 644 build/portrom/images/system_ext/etc/init/init.xeu.ext.rc 2>/dev/null || true
+        if [[ -f build/portrom/images/config/system_ext_file_contexts ]]; then
+            if ! grep -q "init\.xeu\.ext\.rc" build/portrom/images/config/system_ext_file_contexts; then
+                echo "/system_ext/etc/init/init\.xeu\.ext\.rc  u:object_r:system_file:s0" >> build/portrom/images/config/system_ext_file_contexts
+            fi
+            if ! grep -q "resetprop" build/portrom/images/config/system_ext_file_contexts; then
+                echo "/system_ext/xbin/resetprop  u:object_r:toolbox_exec:s0" >> build/portrom/images/config/system_ext_file_contexts
+            fi
+        fi
+    fi
 
     # -------------------------------------------------------------
     # 3. SM8250 Dex2oat64 8-Core & Cortex-A77 Build Properties

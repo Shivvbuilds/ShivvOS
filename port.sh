@@ -4049,6 +4049,17 @@ EOF_BRIGHTNESS
     done
 
     # -------------------------------------------------------------
+    # 2.1b Remove Google Messages (prefer native ColorOS Stock Mms)
+    # -------------------------------------------------------------
+    if [[ -d "build/portrom/images/my_product/priv-app/Messages" ]]; then
+        blue "清理 Google Messages 以使用原生 ColorOS 短信..." "Removing Google Messages in favor of ColorOS Stock Mms..."
+        rm -rf "build/portrom/images/my_product/priv-app/Messages"
+        if [[ -f build/portrom/images/config/my_product_fs_config ]]; then
+            sed -i '/priv-app\/Messages/d' build/portrom/images/config/my_product_fs_config
+        fi
+    fi
+
+    # -------------------------------------------------------------
     # 2.2 Unconditional XEU Toolbox & Init Smoothness / Telemetry Nuke Init Script
     # -------------------------------------------------------------
     if [[ -f "devices/common/xeutoolbox.zip" && -d "build/portrom/images/system_ext" ]]; then

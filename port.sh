@@ -2224,7 +2224,9 @@ if ensure_resource_available "devices/common/xeutoolbox.zip" && [[ $base_android
     echo "/system_ext/xbin/xeu_toolbox  u:object_r:toolbox_exec:s0" >> build/portrom/images/system_ext/etc/selinux/system_ext_file_contexts
     echo "(allow init toolbox_exec (file ((execute_no_trans))))" >> build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.cil
     unzip -o devices/common/xeutoolbox.zip -d build/portrom/images/
-elif [[ $base_android_version -lt 15 ]];then
+fi
+
+if [[ $base_android_version -lt 15 ]];then
     targetGallery=$(find build/portrom/images/ -type f -name "OppoGallery2.apk" -print -quit)
     if [[ -f build/${app_patch_folder}/patched/OppoGallery2.apk ]]; then
             blue "复制已经处理过的OppoGallery2"

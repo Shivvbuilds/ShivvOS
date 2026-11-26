@@ -26,11 +26,13 @@ usage() {
 
 FORCE_CLEAN=0
 ONLY_SYSTEM=0
+PACK_ONLY=0
 _port_args=()
 for _port_arg in "$@"; do
     case "${_port_arg}" in
         --clean) FORCE_CLEAN=1 ;;
         --system-only) ONLY_SYSTEM=1 ;;
+        --pack-only) PACK_ONLY=1 ;;
         -h|--help) usage; exit 0 ;;
         --*) usage; printf 'Unknown option: %s\n' "${_port_arg}" >&2; exit 2 ;;
         *) _port_args+=("${_port_arg}") ;;
@@ -5443,6 +5445,12 @@ for pname in ${super_list};do
         unset thisSize
     fi
 done
+
+if [[ "${PACK_ONLY}" == "1" ]]; then
+    rm -f -- fstype.txt
+    green "所有分区镜像打包完成 (--pack-only 模式)！停止后续流程。" "All partition images packed successfully (--pack-only mode)! Stopping."
+    exit 0
+fi
 
 if [[ "${ONLY_SYSTEM}" == "1" ]]; then
     rm -f -- fstype.txt

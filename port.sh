@@ -2598,6 +2598,21 @@ for f in list(root_path.rglob("BluetoothControllerImpl.smali")):
     except Exception as e:
         print(f"  [!] {f}: {e}")
 
+for f in list(root_path.rglob("VFXController.smali")):
+    try:
+        c = f.read_text(encoding="utf-8")
+        if "SOA startAnim duration: " in c:
+            c2 = re.sub(
+                r'(const-wide/16 v13, )(?:0xc8|0x1f4|0x190|0x1a4)(?=\n[\s\S]{0,1500}SOA startAnim duration: )',
+                r'\g<1>0x64',
+                c
+            )
+            if c2 != c:
+                f.write_text(c2, encoding="utf-8")
+                print(f"  [+] Patched {f.name}: SOA screen-off animation -> 100ms.")
+    except Exception as e:
+        print(f"  [!] {f}: {e}")
+
 EOF_PATCH_SYSTEMUI
     mkdir -p "build/${app_patch_folder}/patched"
     apk_build tmp/SystemUI "build/${app_patch_folder}/patched/SystemUI.apk" \
@@ -2633,22 +2648,7 @@ if [[ -f $targetAOD ]] && [[ $base_product_first_api_level -le 35 ]] ;then
     apk_build tmp/Aod "${targetAOD}" --artifact Aod.apk ${extra_args:-} || exit 1
 fi
 
-# Wallpapers: keep stock smali unpatched, only patch API level to 36
-targetWallpapers=$(find build/portrom/images/ -type f -name "Wallpapers.apk" -print -quit)
-if [[ -f "${targetWallpapers}" ]] && [[ ${port_android_version:-0} -ge 16 ]]; then
-    cp -p -- "${targetWallpapers}" "tmp/$(basename "${targetWallpapers}").bak" || exit 1
-    apk_decode "${targetWallpapers}" tmp/Wallpapers --artifact Wallpapers.apk ${extra_args:-} || exit 1
-    sed -i 's/compileSdkVersion="[0-9]*"/compileSdkVersion="36"/g' tmp/Wallpapers/AndroidManifest.xml
-    sed -i 's/compileSdkVersionCodename="[0-9]*"/compileSdkVersionCodename="16"/g' tmp/Wallpapers/AndroidManifest.xml
-    sed -i 's/platformBuildVersionCode="[0-9]*"/platformBuildVersionCode="36"/g' tmp/Wallpapers/AndroidManifest.xml
-    sed -i 's/platformBuildVersionName="[0-9]*"/platformBuildVersionName="16"/g' tmp/Wallpapers/AndroidManifest.xml
-    sed -i 's/targetSdkVersion="[0-9]*"/targetSdkVersion="36"/g' tmp/Wallpapers/AndroidManifest.xml
-    if [[ -f "bin/patch_wallpapers_dex_api.py" ]]; then
-        python3 bin/patch_wallpapers_dex_api.py tmp/Wallpapers || exit 1
-    fi
-    apk_build tmp/Wallpapers "${targetWallpapers}" --artifact Wallpapers.apk ${extra_args:-} || exit 1
-    rm -rf "$(dirname "${targetWallpapers}")/oat"
-fi
+# Wallpapers: left unpatched (no API level or dex patching)
 yellow "删除多余的App" "Debloating..." 
 # List of apps to be removed
 
@@ -2888,6 +2888,51 @@ chmod 755 build/portrom/images/odm/bin/hw/subsys_daemon
 sed -i 's/start qti-modem-daemon-0/# start qti-modem-daemon-0/g' build/portrom/images/odm/etc/init/subsys_daemon.rc 2>/dev/null
 sed -i 's/start qti-modem-daemon-1/# start qti-modem-daemon-1/g' build/portrom/images/odm/etc/init/subsys_daemon.rc 2>/dev/null
 
+# Prevent 1s blocking loop in subsystem-framework.jar when ISubsysRadio is disabled
+if [[ -f build/portrom/images/system/system/framework/subsystem-framework.jar ]]; then
+python3 - << 'EOF_SUBSYS_JAR'
+import os, subprocess, zipfile, shutil, struct
+jar_path = "build/portrom/images/system/system/framework/subsystem-framework.jar"
+tmp_dir = "tmp/subsys_fw_patch"
+shutil.rmtree(tmp_dir, ignore_errors=True)
+os.makedirs(tmp_dir, exist_ok=True)
+with zipfile.ZipFile(jar_path, "r") as zin:
+    manifest_bytes = zin.read("META-INF/MANIFEST.MF")
+    orig_dex = os.path.join(tmp_dir, "classes.dex")
+    with open(orig_dex, "wb") as fd:
+        fd.write(zin.read("classes.dex"))
+smali_dir = os.path.join(tmp_dir, "smali")
+subprocess.run(["java", "-jar", "bin/apktool/baksmali-3.0.5.jar", "d", "--di", "false", "-a", "33", orig_dex, "-o", smali_dir], check=True)
+cmh = os.path.join(smali_dir, "com/oplus/internal/ClientMessengerHelper$1.smali")
+if os.path.isfile(cmh):
+    s = open(cmh, "r").read()
+    old = "    iget-object v0, p0, Lcom/oplus/internal/ClientMessengerHelper$1;->val$serviceName:Ljava/lang/String;\n\n    invoke-static {v0}, Landroid/os/ServiceManager;->waitForService(Ljava/lang/String;)Landroid/os/IBinder;"
+    new = "    iget-object v0, p0, Lcom/oplus/internal/ClientMessengerHelper$1;->val$serviceName:Ljava/lang/String;\n\n    invoke-static {v0}, Landroid/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;\n\n    move-result-object v0\n\n    if-nez v0, :cond_subsys_up\n\n    return-void\n\n    :cond_subsys_up"
+    if old in s:
+        open(cmh, "w").write(s.replace(old, new, 1))
+        new_dex = os.path.join(tmp_dir, "classes_new.dex")
+        subprocess.run(["java", "-jar", "bin/apktool/smali-3.0.5.jar", "a", "-a", "33", smali_dir, "-o", new_dex], check=True)
+        dex_bytes = open(new_dex, "rb").read()
+        tmp_jar = os.path.join(tmp_dir, "out.jar")
+        with zipfile.ZipFile(tmp_jar, "w", compression=zipfile.ZIP_STORED) as zout:
+            zout.writestr(zipfile.ZipInfo("META-INF/MANIFEST.MF", date_time=(2009, 1, 1, 0, 0, 0)), manifest_bytes)
+            zout.writestr(zipfile.ZipInfo("classes.dex", date_time=(2009, 1, 1, 0, 0, 0)), dex_bytes)
+        with zipfile.ZipFile(tmp_jar, "r") as zchk:
+            info = zchk.getinfo("classes.dex")
+            off = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+            pad = (4 - (off % 4)) % 4
+        if pad > 0:
+            with zipfile.ZipFile(tmp_jar, "w", compression=zipfile.ZIP_STORED) as zout:
+                zout.writestr(zipfile.ZipInfo("META-INF/MANIFEST.MF", date_time=(2009, 1, 1, 0, 0, 0)), manifest_bytes)
+                zi = zipfile.ZipInfo("classes.dex", date_time=(2009, 1, 1, 0, 0, 0))
+                zi.extra = b"\x00" * pad
+                zout.writestr(zi, dex_bytes)
+        shutil.copy2(tmp_jar, jar_path)
+        print("[+] Patched subsystem-framework.jar (ISubsysRadio getService non-blocking)")
+shutil.rmtree(tmp_dir, ignore_errors=True)
+EOF_SUBSYS_JAR
+fi
+
 # Silence Debug/Verbose log spam and crash logs
 for p in product/etc/build.prop system_ext/etc/build.prop my_product/build.prop; do
     if [[ -f "build/portrom/images/$p" ]] && ! grep -q "persist.log.tag" "build/portrom/images/$p"; then
@@ -2895,7 +2940,67 @@ for p in product/etc/build.prop system_ext/etc/build.prop my_product/build.prop;
     fi
 done
 
+# Patch libgui.so Surface::disconnect: keep Surface::mGenerationNumber in sync with BQP so ACodec OMX setOutputSurface/attachBuffer works (Telegram/ExoPlayer video playback)
+if [[ -f build/portrom/images/system/system/lib64/libgui.so ]]; then
+python3 - << 'EOF_LIBGUI_GEN'
+import struct
+p = "build/portrom/images/system/system/lib64/libgui.so"
+d = bytearray(open(p, "rb").read())
+sig = struct.pack("<III", 0x3914627f, 0xb903fa7f, 0x390ff268)
+rep = struct.pack("<III", 0x3914627f, 0xd503201f, 0x390ff268)
+cnt = d.count(sig)
+if cnt == 1:
+    idx = d.index(sig)
+    d[idx:idx+12] = rep
+    open(p, "wb").write(d)
+    print(f"[+] Patched libgui.so @ 0x{idx+4:x}: keep Surface::mGenerationNumber across disconnect")
+elif d.count(rep) == 1:
+    print("[*] libgui.so already patched")
+else:
+    print(f"[!] libgui.so signature count={cnt}, skipping")
+EOF_LIBGUI_GEN
+fi
+
+# Prevent 1s infinite waitForService ctl.interface_start loop for missing AIDL QSPM HAL on SM8250 (use HIDL fallback)
+sed -i 's/^ro.vendor.qspm.enable=true/ro.vendor.qspm.enable=false/' build/portrom/images/vendor/build.prop 2>/dev/null || true
+if [[ -f build/portrom/images/vendor/etc/init/vendor.qti.qspmhal@1.0-service.rc ]] && ! grep -q "disabled" build/portrom/images/vendor/etc/init/vendor.qti.qspmhal@1.0-service.rc; then
+    sed -i '/group system/a \    disabled' build/portrom/images/vendor/etc/init/vendor.qti.qspmhal@1.0-service.rc
+fi
+python3 - << 'EOF_QSPM_PATCH'
+import os, struct
+patches = [
+    ("build/portrom/images/system_ext/lib64/libtrigger-handler.so", [
+        (0x488c, 0xd503233f, 0x2a1f03e0),
+        (0x4890, 0xd10243ff, 0xd65f03c0),
+        (0x4b0c, 0x94000a2b, 0xaa1f03e0),
+        (0x4fc8, 0x940008fc, 0xaa1f03e0),
+    ]),
+    ("build/portrom/images/system_ext/lib64/libupdateprof.qti.so", [
+        (0x48f0, 0x94000f16, 0xaa1f03e0),
+        (0x4f90, 0x94000d6e, 0xaa1f03e0),
+    ]),
+]
+for path, edits in patches:
+    if not os.path.isfile(path): continue
+    buf = bytearray(open(path, "rb").read())
+    changed = False
+    for off, exp, repl in edits:
+        if off + 4 <= len(buf) and struct.unpack("<I", buf[off:off+4])[0] == exp:
+            struct.pack_into("<I", buf, off, repl)
+            changed = True
+    if changed:
+        open(path, "wb").write(buf)
+        print(f"[+] Patched QSPM waitForService in {os.path.basename(path)}")
+EOF_QSPM_PATCH
+
 # SELinux AVC Denial Fixes
+sc_file="build/portrom/images/system_ext/etc/selinux/system_ext_service_contexts"
+if [[ -f "$sc_file" ]]; then
+    grep -q "vendor.qti.qspmhal.IQspmhal/default" "$sc_file" || echo "vendor.qti.qspmhal.IQspmhal/default                                   u:object_r:vendor_qspmsvc_service:s0" >> "$sc_file"
+    grep -q "vendor.oplus.hardware.displaypanelfeature.IDisplayPanelFeature/default" "$sc_file" || echo "vendor.oplus.hardware.displaypanelfeature.IDisplayPanelFeature/default u:object_r:oplus_hal_displaypanel_aidl_service:s0" >> "$sc_file"
+    grep -q "vendor.qti.hardware.perf2.IPerf/default" "$sc_file" || echo "vendor.qti.hardware.perf2.IPerf/default                                       u:object_r:vendor_hal_perf2_aidl_service:s0" >> "$sc_file"
+    grep -q "vendor.qti.hardware.display.config.IDisplayConfig/default" "$sc_file" || echo "vendor.qti.hardware.display.config.IDisplayConfig/default                      u:object_r:vendor_hal_display_config_aidl_service:s0" >> "$sc_file"
+fi
 for cil_file in build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.cil build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy_debug.cil build/portrom/images/vendor/etc/selinux/vendor_sepolicy.cil; do
     if [[ -f "$cil_file" ]] && ! grep -q "hal_urcc_default" "$cil_file"; then
         cat << 'EOF_SELINUX_RULES' >> "$cil_file"
@@ -2909,6 +3014,491 @@ for cil_file in build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.
 EOF_SELINUX_RULES
     fi
 done
+for cil_file in build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.cil build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy_debug.cil; do
+    if [[ -f "$cil_file" ]] && ! grep -q "oplus_hal_displaypanel_aidl_service" "$cil_file"; then
+        cat << 'EOF_SELINUX_EXTRA' >> "$cil_file"
+(type oplus_hal_displaypanel_aidl_service)
+(roletype object_r oplus_hal_displaypanel_aidl_service)
+(typeattributeset service_manager_type (oplus_hal_displaypanel_aidl_service))
+(allow system_server oplus_hal_displaypanel_aidl_service (service_manager (find)))
+(allow platform_app oplus_hal_displaypanel_aidl_service (service_manager (find)))
+(allow surfaceflinger oplus_scheduler_sched_assist_proc (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow surfaceflinger oplus_hal_displaypanel_aidl_service (service_manager (find)))
+(allow appdomain oplus_scheduler_sched_assist_proc (dir (search getattr open read)))
+(allow appdomain oplus_scheduler_sched_assist_proc (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow appdomain proc_frame_boost_sys_ctrl (file (read write getattr open)))
+(allow appdomain oplus_binder_proc (dir (search getattr open read)))
+(allow appdomain vendor_system_prop (file (read getattr map open)))
+(allow system_server vendor_default_prop (file (read getattr map open)))
+(allow appdomain oplus_binder_proc (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow appdomain oplus_imflag_app_proc (file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow audioserver mediaserver (file (read getattr open)))
+(allow vendor_hal_perf_default system_server (file (read getattr open)))
+(allow untrusted_app_all vendor_display_prop (file (read getattr map open)))
+(allow priv_app vendor_display_prop (file (read getattr map open)))
+(allow priv_app_36 vendor_display_prop (file (read getattr map open)))
+(type vendor_hal_perf2_aidl_service)
+(roletype object_r vendor_hal_perf2_aidl_service)
+(typeattributeset service_manager_type (vendor_hal_perf2_aidl_service))
+(allow lmkd vendor_hal_perf2_aidl_service (service_manager (find)))
+(type vendor_hal_display_config_aidl_service)
+(roletype object_r vendor_hal_display_config_aidl_service)
+(typeattributeset service_manager_type (vendor_hal_display_config_aidl_service))
+(allow surfaceflinger vendor_hal_display_config_aidl_service (service_manager (find)))
+(allow surfaceflinger oplus_scheduler_sched_assist_proc (dir (search getattr open read)))
+(allow criticallog hal_project_oplus_aidl (binder (call transfer)))
+(allow occe_create graphics_config_prop (file (read getattr map open)))
+(allow priv_app_36 hal_urcc_service (service_manager (find)))
+; --- Auto-minimized denial rules (secilc verified) ---
+(allow init_30_0 tmpfs_30_0 (file (write)))
+(allow ueventd_30_0 vendor_firmware_data_file (dir (getattr search)))
+(allow ueventd_30_0 wifi_data_file_30_0 (dir (getattr search)))
+(allow hal_sensors_default vendor_diag_device (chr_file (open)))
+(allow kernel_30_0 vendor_debugfs_ipc (dir (getattr search)))
+(allow vendor_hal_perf_default system_server_30_0 (file (getattr open read)))
+(allow vendor_sensors_qti vendor_diag_device (chr_file (read write)))
+(allow vendor_qti_init_shell configfs_30_0 (dir (write)))
+(allow system_server_30_0 sysfs_30_0 (file (getattr open read)))
+(allow untrusted_app_30_0 vendor_display_prop (file (getattr open read)))
+(allow priv_app_30_0 vendor_file_30_0 (file (getattr open read)))
+(allow debuglog_30_0 system_data_file_30_0 (file (create setattr)))
+(allow system_server_30_0 vendor_system_prop (file (getattr open read)))
+(allow untrusted_app_30_0 gboard_prop (file (getattr open read)))
+(allow vendor_init_30_0 default_prop_30_0 (property_service (set)))
+(allow system_server_30_0 gboard_prop (file (map)))
+(allow system_server_30_0 wifi_hal_prop (file (getattr open read)))
+(allow installd_30_0 apex_art_data_file (dir (getattr search)))
+(allow boringssl_self_test tmpfs_30_0 (chr_file (write)))
+(allow surfaceflinger_30_0 oplus_scheduler_sched_assist_proc (dir (getattr search)))
+(allow bootanim_30_0 oplus_scheduler_sched_assist_proc (dir (getattr search)))
+(allow criticallog_30_0 hal_project_oplus_aidl (binder (call)))
+(allow occe_create graphics_config_prop_30_0 (file (getattr open read)))
+(allow audioserver_30_0 vendor_default_prop_30_0 (file (getattr open read)))
+(allow rild system_data_root_file_30_0 (dir (create)))
+(allow kernel_30_0 vendor_debugfs_wlan (dir (getattr search)))
+(allow platform_app_30_0 cgroup_v2 (dir (getattr search)))
+(allow platform_app_30_0 cgroup_30_0 (dir (getattr search)))
+(allow priv_app_30_0 proc_frame_boost_ctrl (file (getattr open read write)))
+(allow priv_app_30_0 vendor_display_prop (file (getattr open read)))
+(allow untrusted_app_30_0 mnt_sdcard_file_30_0 (lnk_file (read)))
+(allow generate_runtime_prop cache_file_30_0 (lnk_file (read)))
+(allow hal_camera_default last_boot_reason_prop_30_0 (file (getattr open read)))
+(allow vendor_hal_imsrtp vendor_diag_device (chr_file (read write)))
+(allow vendor_netmgrd vendor_diag_device (chr_file (read write)))
+(allow cameraserver_30_0 vendor_default_prop_30_0 (file (getattr open read)))
+(allow zygote_30_0 vendor_default_prop_30_0 (file (getattr open read)))
+(allow bluetooth_30_0 hal_charger_service (service_manager (find)))
+(allow hal_oplus_performance_aidl proc_30_0 (file (getattr open read write)))
+(allow fsck_30_0 sysfs_30_0 (file (getattr)))
+(allow vold_30_0 vendor_lii_file (dir (getattr search)))
+(allow vendor_init_30_0 debugkit_data_file (dir (getattr)))
+(allow vendor_init_30_0 tmpfs_30_0 (file (getattr)))
+(allow vendor_install_recovery oppo_reserve_file (file (setattr)))
+(allow init_30_0 sysfs_30_0 (file (write)))
+(allow self_init system_file_30_0 (file (getattr open read)))
+(allow bootanim_30_0 vendor_display_prop (file (getattr open read)))
+(allow occe_create servicemanager_30_0 (binder (call)))
+(allow vendor_qti_init_shell vendor_default_prop_30_0 (property_service (set)))
+(allow system_server_30_0 oplus_scheduler_sched_assist_proc (file (ioctl)))
+(allow rild cache_file_30_0 (dir (create)))
+(allow criticallog_30_0 mnt_vendor_file_30_0 (dir (getattr search)))
+(allow system_server_30_0 vendor_wfd_sys_debug_prop (file (getattr open read)))
+(allow system_server_30_0 vendor_wfd_sys_prop (file (getattr open read)))
+(allow system_server_30_0 vendor_bluetooth_prop (file (getattr open read)))
+(allow platform_app_30_0 bluetooth_lea_prop (file (getattr open read)))
+(allow surfaceflinger_30_0 default_prop_30_0 (property_service (set)))
+(allow vendor_qti_init_shell linkerconfig_file_30_0 (dir (getattr)))
+(allow vendor_qti_init_shell mnt_user_file_30_0 (dir (getattr)))
+(allow bluetooth_30_0 vendor_default_prop_30_0 (property_service (set)))
+(allow bluetooth_30_0 ISubsysService (service_manager (find)))
+(allow vendor_wcnss_service rootfs_30_0 (dir (open)))
+(allow priv_app_30_0 proc_filesystems_30_0 (file (getattr open read)))
+(allow untrusted_app_30_0 oppo_klogd_device_30_0 (dir (getattr search)))
+(allow oplus_phonemanager_app proc_filesystems_30_0 (file (getattr open read)))
+(allow untrusted_app_30_0 serialno_prop_30_0 (file (getattr open read)))
+(allow audioserver_30_0 mediaserver_30_0 (file (getattr)))
+(allow vendor_init_30_0 build_prop (property_service (set)))
+(allow vendor_init_30_0 bluetooth_prop_30_0 (property_service (set)))
+(allow vendor_init_30_0 device_30_0 (file (create)))
+(allow ofm-service mnt_vendor_file_30_0 (dir (getattr search)))
+(allow hal_bootctl_default gsi_metadata_file_30_0 (dir (getattr search)))
+(allow vendor_init_30_0 update_engine_log_data_file_30_0 (dir (getattr)))
+(allow init_30_0 vendor_sys_qti_display_exec (file (getattr)))
+(allow vendor_hal_capabilityconfigstore_qti_default vendor_cap_configstore_dbg_prop (file (getattr open read)))
+(allow hal_cryptoeng_oplus hal_cryptoeng_oplus (qipcrtr_socket (create)))
+(allow self_init default_prop_30_0 (file (getattr open read)))
+(allow vendor_init_30_0 vendor_logdump_partition (lnk_file (setattr)))
+(allow hal_graphics_composer_default vendor_diag_device (chr_file (read write)))
+(allow audioserver_30_0 proc_frame_boost_ctrl (file (getattr open read write)))
+(allow audioserver_30_0 proc_frame_boost_sys_ctrl (file (getattr open read write)))
+(allow audioserver_30_0 oplus_binder_proc (dir (getattr search)))
+(allow vendor_init_30_0 oplus_multimedia_file_30_0 (dir (getattr search)))
+(allow vendor_init_30_0 system_data_file_30_0 (dir (create)))
+(allow vendor_init_30_0 proc_security_30_0 (file (write)))
+(allow vendor_subsystem_ramdump vendor_subsystem_ramdump (netlink_kobject_uevent_socket (create)))
+(allow bootanim_30_0 proc_frame_boost_ctrl (file (getattr open read write)))
+(allow bootanim_30_0 proc_frame_boost_sys_ctrl (file (getattr open read write)))
+(allow bootanim_30_0 oplus_binder_proc (dir (getattr search)))
+(allow bootanim_30_0 game_service (service_manager (find)))
+(allow bootanim_30_0 oplusoiface_service (service_manager (find)))
+(allow hal_tetheroffload_default vendor_diag_device (chr_file (read write)))
+(allow occe_create zygote_config_prop (file (getattr open read)))
+(allow occe_create graphics_config_writable_prop (file (getattr open read)))
+(allow hal_project_oplus_aidl oppo_log_sysfs (file (getattr open read)))
+(allow debuglog_30_0 oppo_fingerprint_prop_30_0 (file (getattr open read)))
+(allow debuglog_30_0 vendor_bluetooth_prop (file (getattr open read)))
+(allow vendor_cnd vendor_diag_device (chr_file (read write)))
+(allow vl53l1_daemon_main sysfs_30_0 (file (getattr open read)))
+(allow vendor_qti vendor_diag_device (chr_file (read write)))
+(allow vendor_adpl vendor_diag_device (chr_file (read write)))
+(allow hal_face_oplus default_prop_30_0 (file (getattr open read)))
+(allow oplus_dump_netcfg_30_0 netd_service_30_0 (service_manager (find)))
+(allow hal_camera_default system_prop_30_0 (file (getattr open read)))
+(allow hal_audio_default default_prop_30_0 (file (getattr open read)))
+(allow zygote_30_0 oppo_fingerprint_prop_30_0 (file (getattr open read)))
+(allow zygote_30_0 vendor_display_notch_prop_30_0 (file (getattr open read)))
+(allow vendor_hal_rcsservice vendor_diag_device (chr_file (read write)))
+(allow hal_face_oplus camera_config_prop (file (getattr open read)))
+(allow system_server_30_0 system_data_root_file_30_0 (dir (write)))
+(allow system_server_30_0 oplus_imflag_app_proc (file (write)))
+(allow system_app_30_0 vendor_display_prop (file (getattr open read)))
+(allow vendor_hal_gnss_qti vendor_pd_locater_dbg_prop (file (getattr open read)))
+(allow network_stack_30_0 osense_service (service_manager (find)))
+(allow mediaserver_30_0 proc_frame_boost_ctrl (file (getattr open read write)))
+(allow mediaserver_30_0 proc_frame_boost_sys_ctrl (file (getattr open read write)))
+(allow vendor_qtidataservices_app vendor_qtidataservices_app (anon_inode (create ioctl read write)))
+(allow vendor_qtidataservices_app osense_service (service_manager (find)))
+(allow wifi_debug_30_0 vendor_sysfs_ssr_toggle (file (write)))
+(allow radio_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow radio_30_0 proc_frame_boost_ctrl (file (getattr open read)))
+(allow radio_30_0 log_tag_prop_30_0 (property_service (set)))
+(allow platform_app_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow system_server_30_0 log_tag_prop_30_0 (property_service (set)))
+(allow installd_30_0 apex_info_file (file (getattr)))
+(allow installd_30_0 tmpfs_30_0 (file (write)))
+(allow horae_30_0 vendor_sysfs_usb_supply (lnk_file (read)))
+(allow untrusted_app_30_0 hal_cryptoeng_service (service_manager (find)))
+(allow vendor_qti_init_shell metadata_file_30_0 (dir (getattr)))
+(allow system_app_30_0 incremental_prop_30_0 (file (getattr open read)))
+(allow system_app_30_0 proc_filesystems_30_0 (file (getattr open read)))
+(allow priv_app_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow logd_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow oplus_game_service_30_0 app_function_service (service_manager (find)))
+(allow platform_app_30_0 mnt_user_file_30_0 (dir (setattr)))
+(allow untrusted_app_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow gmscore_app_30_0 bluetooth_prop_30_0 (file (getattr open read)))
+(allow platform_app_30_0 incremental_prop_30_0 (file (getattr open read)))
+(allow platform_app_30_0 proc_filesystems_30_0 (file (getattr open read)))
+(allow rkpdapp osense_service (service_manager (find)))
+(allow untrusted_app_30_0 cgroup_30_0 (dir (getattr search)))
+(allow oplus_backuprestore_app_30_0 proc_frame_boost_ctrl (file (getattr open read write)))
+(allow vold_30_0 proc_devinfo_file (dir (getattr search)))
+(allow priv_app_30_0 property_socket_30_0 (sock_file (write)))
+(allow untrusted_app_30_0 opluscustomize_service (service_manager (find)))
+; --- Round 2 denial cleanup (secilc verified) ---
+(allow priv_app_36 vendor_display_prop (file (getattr map open read)))
+(allow vendor_sensors_qti vendor_diag_device (chr_file (getattr open read write)))
+(allow untrusted_app_30_0 gboard_prop (file (getattr map open read)))
+(allow vendor_qti_init_shell configfs_30_0 (dir (add_name getattr)))
+(allow untrusted_app_30_0 vendor_display_prop (file (getattr map open read)))
+(allow hal_camera_default default_prop_30_0 (file (getattr map open read)))
+(allow priv_app_30_0 vendor_display_prop (file (getattr map open read)))
+(allow priv_app_36 vendor_camera_update_data_file_30_0 (dir (getattr search)))
+(allow untrusted_app_34 vendor_display_prop (file (getattr map open read)))
+(allow vendor_init_30_0 vendor_ims_prop (property_service (set)))
+(allow system_server_30_0 vendor_system_prop (file (getattr map open read)))
+(allow priv_app_36 proc_frame_boost_ctrl (file (getattr map open read write)))
+(allow opluscamera_app_30_0 vendor_display_prop (file (getattr map open read)))
+(allow opluscamera_app_30_0 hal_urcc_service (service_manager (find)))
+(allow audioserver_30_0 vendor_default_prop_30_0 (file (getattr map open read)))
+(allow system_server_30_0 wifi_hal_prop (file (getattr map open read)))
+(allow oplus_backuprestore_app_30_0 proc_frame_boost_ctrl (file (ioctl)))
+(allow hal_camera_default last_boot_reason_prop_30_0 (file (getattr map open read)))
+(allow occe_create graphics_config_prop_30_0 (file (getattr map open read)))
+(allow rild system_data_file_30_0 (dir (getattr write)))
+(allow radio_30_0 proc_frame_boost_ctrl (file (ioctl)))
+(allow untrusted_app_34 opluscustomize_service (service_manager (find)))
+(allow priv_app_36 cgroup_v2 (dir (getattr search)))
+(allow priv_app_36 cgroup_30_0 (dir (getattr search)))
+(allow opluscamera_app_30_0 adsprpcd_file (dir (read)))
+(allow vendor_hal_imsrtp vendor_diag_device (chr_file (getattr open read write)))
+(allow vendor_netmgrd vendor_diag_device (chr_file (getattr open read write)))
+(allow cameraserver_30_0 vendor_default_prop_30_0 (file (getattr map open read)))
+(allow bootanim_30_0 oplus_scheduler_sched_assist_proc (file (getattr map open read write)))
+(allow zygote_30_0 vendor_default_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_30_0 cgroup_30_0 (file (getattr map open read)))
+(allow priv_app_36 property_socket_30_0 (sock_file (write)))
+(allow opluscamera_app_30_0 oplusoiface_service (service_manager (find)))
+(allow fsck_30_0 sysfs_30_0 (file (getattr map open read)))
+(allow vendor_init_30_0 debugkit_data_file (dir (read)))
+(allow init_30_0 sysfs_30_0 (file (getattr map open read)))
+(allow hal_camera_default system_prop_30_0 (file (getattr map open read)))
+(allow vendor_subsystem_ramdump vendor_subsystem_ramdump (netlink_kobject_uevent_socket (bind setopt)))
+(allow bootanim_30_0 vendor_display_prop (file (getattr map open read)))
+(allow system_server_30_0 vendor_wfd_sys_debug_prop (file (getattr map open read)))
+(allow system_server_30_0 vendor_wfd_sys_prop (file (getattr map open read)))
+(allow system_server_30_0 vendor_bluetooth_prop (file (getattr map open read)))
+(allow platform_app_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow platform_app_30_0 bluetooth_lea_prop (file (getattr map open read)))
+(allow platform_app_30_0 incremental_prop_30_0 (file (getattr map open read)))
+(allow gmscore_app_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 oppo_klogd_device_30_0 (dir (getattr search)))
+(allow untrusted_app_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 serialno_prop_30_0 (file (getattr map open read)))
+(allow isolated_app_30_0 incremental_prop_30_0 (file (getattr map open read)))
+(allow isolated_app_30_0 proc_filesystems_30_0 (file (getattr map open read)))
+(allow cameraserver_30_0 vendor_perf_service (service_manager (find)))
+(allow lmkd_30_0 vendor_default_prop_30_0 (file (getattr map open read)))
+(allow vendor_init_30_0 device_30_0 (file (write)))
+(allow vendor_init_30_0 update_engine_log_data_file_30_0 (dir (read)))
+(allow init_30_0 vendor_sys_qti_display_exec (file (execute)))
+(allow vendor_hal_capabilityconfigstore_qti_default vendor_cap_configstore_dbg_prop (file (getattr map open read)))
+(allow self_init default_prop_30_0 (file (getattr map open read)))
+(allow hal_graphics_composer_default vendor_diag_device (chr_file (getattr open read write)))
+(allow audioserver_30_0 oplus_binder_proc (file (getattr map open read write)))
+(allow vendor_init_30_0 system_data_file_30_0 (dir (setattr)))
+(allow occe_create zygote_config_prop (file (getattr map open read)))
+(allow occe_create graphics_config_writable_prop (file (getattr map open read)))
+(allow vendor_cnd vendor_diag_device (chr_file (getattr open read write)))
+(allow debuglog_30_0 oppo_fingerprint_prop_30_0 (file (getattr map open read)))
+(allow debuglog_30_0 vendor_bluetooth_prop (file (getattr map open read)))
+(allow occe_create game_service (service_manager (find)))
+(allow hal_tetheroffload_default vendor_diag_device (chr_file (getattr open read write)))
+(allow vendor_qti vendor_diag_device (chr_file (getattr open read write)))
+(allow vendor_adpl vendor_diag_device (chr_file (getattr open read write)))
+(allow hal_face_oplus default_prop_30_0 (file (getattr map open read)))
+(allow oplus_dump_netcfg_30_0 netd_30_0 (binder (call)))
+(allow bootanim_30_0 oplus_binder_proc (file (getattr map open read write)))
+(allow zygote_30_0 oppo_fingerprint_prop_30_0 (file (getattr map open read)))
+(allow zygote_30_0 vendor_display_notch_prop_30_0 (file (getattr map open read)))
+(allow hal_audio_default default_prop_30_0 (file (getattr map open read)))
+(allow vendor_hal_rcsservice vendor_diag_device (chr_file (getattr open read write)))
+(allow hal_face_oplus camera_config_prop (file (getattr map open read)))
+(allow system_server_30_0 system_data_root_file_30_0 (dir (add_name getattr)))
+(allow system_server_30_0 oplus_imflag_app_proc (file (getattr map open read)))
+(allow system_app_30_0 vendor_display_prop (file (getattr map open read)))
+(allow vendor_hal_gnss_qti vendor_pd_locater_dbg_prop (file (getattr map open read)))
+(allow wifi_debug_30_0 vendor_sysfs_ssr_toggle (file (getattr map open read)))
+(allow radio_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow installd_30_0 apex_info_file (file (getattr map open read)))
+(allow vendor_qti_init_shell shell_data_file_30_0 (dir (getattr)))
+(allow vendor_qti_init_shell vm_data_file (dir (getattr)))
+(allow vendor_qti_init_shell firmware_file (filesystem (getattr)))
+(allow vendor_qti_init_shell bt_firmware_file (filesystem (getattr)))
+(allow vendor_qti_init_shell oppo_reserve_file (dir (getattr search)))
+(allow hal_urcc_default prefer_silver_enabled (file (getattr map open read)))
+(allow hal_urcc_default oplus_sched_assist_proc (file (getattr map open read)))
+(allow hal_urcc_default vendor_latency_device (chr_file (getattr open read write)))
+(allow hal_urcc_default default_prop_30_0 (file (getattr map open read)))
+(allow installd_30_0 tmpfs_30_0 (file (getattr map open read)))
+(allow untrusted_app_30_0 hal_cryptoeng_oplus (binder (call)))
+(allow priv_app_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow platform_app_36 mnt_user_file_30_0 (dir (setattr)))
+(allow untrusted_app_34 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow oplus_game_service_30_0 virtual_device_native_service (service_manager (find)))
+(allow vold_30_0 proc_devinfo_file (file (getattr map open read)))
+(allow untrusted_app_30_0 serialno_prop_30_0 (file (getattr map open read)))
+(allow priv_app_36 proc_filesystems_30_0 (file (getattr map open read)))
+(allow opluscamera_app_30_0 proc_frame_boost_ctrl (file (getattr map open read write)))
+(allow cameraserver_30_0 vendor_display_prop (file (getattr map open read)))
+(allow opluscamera_app_30_0 adsprpcd_file (file (getattr map open read)))
+(allow webview_zygote_30_0 zygote_tmpfs_30_0 (file (getattr map open read)))
+(allow oplus_assistantscreen_app_30_0 incremental_prop_30_0 (file (getattr map open read)))
+(allow oplus_assistantscreen_app_30_0 proc_filesystems_30_0 (file (getattr map open read)))
+; --- Zero-denial pass (secilc verified) ---
+(allow priv_app_36 proc_frame_boost_ctrl (file (ioctl)))
+(allow system_server_30_0 default_android_service_30_0 (service_manager (find)))
+(allow lmkd_30_0 default_android_service_30_0 (service_manager (find)))
+(allow debuglog_30_0 debuglog_30_0 (capability (dac_override)))
+(allow untrusted_app_34 cgroup_30_0 (dir (getattr search)))
+(allow platform_app_30_0 default_android_service_30_0 (service_manager (find)))
+(allow platform_app_30_0 sysfs_net_30_0 (dir (getattr search)))
+(allow init_30_0 system_file_30_0 (file (execute_no_trans)))
+(allow vendor_qti_init_shell mirror_data_file_30_0 (dir (getattr search)))
+(allow isolated_app_30_0 app_data_file_30_0 (file (setattr)))
+(allow fsck_30_0 fsck_30_0 (capability (kill)))
+(allow vendor_qti_init_shell configfs_30_0 (dir (create)))
+(allow vendor_qti_init_shell configfs_30_0 (lnk_file (create)))
+(allow surfaceflinger_30_0 default_android_service_30_0 (service_manager (find)))
+(allow vendor_init_30_0 default_prop_30_0 (file (getattr map open read)))
+(allow vendor_init_30_0 debugkit_data_file (dir (open relabelfrom)))
+(allow vendor_sensors_qti vendor_diag_device (chr_file (ioctl)))
+(allow rild system_data_file_30_0 (dir (add_name getattr search)))
+(allow untrusted_app_34 cgroup_v2 (dir (getattr search)))
+(allow untrusted_app_30_0 system_lib_file_30_0 (file (execmod)))
+(allow hal_urcc_default priv_app_30_0 (file (getattr map open read)))
+(allow cameraserver_30_0 oplus_scheduler_sched_assist_proc (dir (getattr search)))
+(allow hal_camera_default radio_prop_30_0 (file (getattr map open read)))
+(allow priv_app_36 hal_urcc_default (binder (call)))
+(allow vendor_qti_init_shell configfs_30_0 (file (create)))
+(allow untrusted_app_34 proc_30_0 (file (getattr map open read)))
+(allow crash_dump_30_0 init_30_0 (process (ptrace)))
+(allow fsck_30_0 vendor_efs_boot_dev (blk_file (read write)))
+(allow fsck_30_0 block_device_30_0 (blk_file (read write)))
+(allow vdc_30_0 vdc_30_0 (capability (kill)))
+(allow vold_prepare_subdirs_30_0 vold_prepare_subdirs_30_0 (capability (fsetid)))
+(allow vendor_init_30_0 tmpfs_30_0 (file (relabelfrom)))
+(allow vendor_qtelephony_30_0 default_android_service_30_0 (service_manager (find)))
+(allow platform_app_36 proc_frame_boost_ctrl (file (getattr map open read write)))
+(allow priv_app_36 init_30_0 (unix_stream_socket (connectto)))
+(allow vendor_init_30_0 persist_debug_prop_30_0 (file (getattr map open read)))
+(allow init_30_0 tmpfs_30_0 (file (relabelfrom)))
+(allow vendor_init_30_0 update_engine_log_data_file_30_0 (dir (open)))
+(allow init_30_0 vendor_sys_qti_display_exec (file (getattr map open read)))
+(allow hal_graphics_composer_default vendor_diag_device (chr_file (ioctl)))
+(allow netd_30_0 oplus_dump_netcfg_30_0 (fifo_file (write)))
+(allow system_server_30_0 system_data_root_file_30_0 (file (create)))
+(allow su_30_0 shell_exec_30_0 (file (entrypoint)))
+(allow installd_30_0 statsdw_socket_30_0 (sock_file (write)))
+(allow system_app_30_0 incremental_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 proc_tty_drivers_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 qemu_hw_prop (file (getattr map open read)))
+(allow untrusted_app_34 qemu_sf_lcd_density_prop (file (getattr map open read)))
+(allow vendor_perfservice_30_0 default_android_service_30_0 (service_manager (find)))
+(allow untrusted_app_34 selinuxfs_30_0 (file (getattr map open read)))
+(allow logd_30_0 bluetooth_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 proc_pid_max_30_0 (file (getattr map open read)))
+(allow cameraserver_30_0 proc_frame_boost_ctrl (file (getattr map open read write)))
+(allow cameraserver_30_0 proc_frame_boost_sys_ctrl (file (getattr map open read write)))
+(allow vendor_hal_neuralnetworks_default default_prop_30_0 (file (getattr map open read)))
+(allow untrusted_app_34 vendor_sysfs_kgsl (file (getattr map open read)))
+; --- Zero-denial pass (secilc verified) ---
+(allow vendor_qti_init_shell system_userdir_file (dir (getattr)))
+(allow crash_dump_30_0 selinuxfs_30_0 (file (getattr map open read)))
+(allow system_app_30_0 configfs_30_0 (dir (getattr search)))
+(allow platform_app_30_0 sysfs_net_30_0 (file (getattr map open read)))
+(allow rild system_data_file_30_0 (file (create)))
+(allow init_30_0 su_30_0 (process (noatsecure rlimitinh siginh)))
+(allow prng_seeder tmpfs_30_0 (chr_file (getattr open read write)))
+(allow vendor_boringssl_self_test tmpfs_30_0 (chr_file (getattr open read write)))
+(allow fsck_30_0 vendor_efs_boot_dev (blk_file (open)))
+(allow fsck_30_0 block_device_30_0 (blk_file (open)))
+(allow system_server_30_0 system_data_root_file_30_0 (file (getattr map open read write)))
+(allow init_30_0 init_30_0 (perf_event (open)))
+(allow linkerconfig linkerconfig (capability (kill)))
+(allow init_30_0 debugfs_tracing_debug_30_0 (dir (mounton)))
+(allow init_30_0 vendor_sys_qti_display_30_0 (process (transition)))
+(allow su_30_0 debugkit_data_file (dir (getattr search)))
+(allow vold_prepare_subdirs_30_0 checkin_data_file (dir (relabelfrom)))
+(allow installd_30_0 tmpfs_30_0 (file (execute)))
+(allow vendor_qti_init_shell proc_page_cluster_30_0 (file (write)))
+(allow vendor_qti_init_shell proc_watermark_boost_factor (file (write)))
+(allow installd_30_0 oplus_dex_prop (file (getattr map open read)))
+(allow mediaserver_30_0 default_android_service_30_0 (service_manager (find)))
+; --- Zero-denial pass (secilc verified) ---
+(allow fsck_30_0 block_device_30_0 (blk_file (ioctl)))
+(allow installd_30_0 build_attestation_prop (file (getattr map open read)))
+(allow rild system_data_file_30_0 (file (getattr map open read write)))
+(allow vendor_qti_init_shell debugkit_data_file (dir (getattr search)))
+(allow nandswap mnt_vendor_file_30_0 (dir (getattr search)))
+(allow vendor_qti_init_shell system_data_file_30_0 (dir (getattr)))
+(allow init_30_0 init_30_0 (perf_event (cpu)))
+(allow mdm_feature vendor_default_prop_30_0 (property_service (set)))
+(allow init_30_0 oplus_charger_cycle_proc (file (setattr)))
+(allow fsck_30_0 vendor_efs_boot_dev (blk_file (map)))
+(allow vendor_sys_qti_display_30_0 vendor_sys_qti_display_exec (file (entrypoint)))
+(allow su_30_0 debugkit_data_file (dir (getattr search write)))
+(allow vendor_qti_init_shell proc_page_cluster_30_0 (file (getattr map open read)))
+(allow vendor_qti_init_shell proc_watermark_boost_factor (file (getattr map open read)))
+(allow vendor_qti_init_shell user_profile_root_file (dir (getattr)))
+(allow vendor_qti_init_shell user_profile_data_file_30_0 (dir (getattr)))
+(allow system_app_30_0 vendor_engineer_prop (file (getattr map open read)))
+(allow nandswap metadata_file_30_0 (dir (getattr)))
+(allow hal_cryptoeng_oplus untrusted_app_30_0 (dir (getattr search)))
+; --- Zero-denial pass (secilc verified) ---
+(allow vendor_qti_init_shell oppo_reserve_media_log (dir (getattr)))
+(allow vendor_qti_init_shell oppo_reserve_media_file (dir (getattr search)))
+(allow init_30_0 vendor_sys_qti_display_30_0 (process (noatsecure rlimitinh siginh)))
+(allow init_30_0 init_30_0 (perf_event (write)))
+(allow vendor_sys_qti_display_30_0 vendor_sys_qti_display_exec (file (getattr map open read)))
+(allow su_30_0 debugkit_data_file (dir (add_name getattr search)))
+; --- Zero-denial pass (secilc verified) ---
+(allow priv_app_36 proc_frame_boost_ctrl (file (getattr ioctl map open read)))
+(allow platform_app_36 proc_frame_boost_ctrl (file (getattr ioctl map open read)))
+(allow radio_30_0 proc_frame_boost_ctrl (file (getattr ioctl map open read)))
+(allow vendor_qti_init_shell oppo_reserve_media_log (dir (getattr search)))
+(allow occe_create graphics_config_prop_30_0 (file (getattr ioctl map open read)))
+(allow mediaserver_30_0 vendor_perf_service (service_manager (find)))
+(allow installd_30_0 vendor_default_prop_30_0 (file (getattr ioctl map open read)))
+(allow hal_cryptoeng_oplus untrusted_app_30_0 (file (getattr ioctl map open read)))
+(allow device_as_webcam osense_service (service_manager (find)))
+(allow untrusted_app_34 block_device_30_0 (dir (getattr search)))
+(allow system_server_30_0 oplus_scheduler_sched_assist_proc (file (getattr ioctl map open read)))
+(allow installd_30_0 system_oplus_tango_prop (file (getattr ioctl map open read)))
+(allow init_30_0 servicemanager_30_0 (binder (call)))
+(allow mediaserver_30_0 game_service (service_manager (find)))
+(allow mediaserver_30_0 vendor_hal_qspmhal_hwservice (hwservice_manager (find)))
+(allow hal_wifi_default vendor_tombstone_data_file (dir (getattr search)))
+(allow adservices osense_service (service_manager (find)))
+(allow platform_app_36 mnt_user_file_30_0 (dir (getattr search setattr)))
+(allow su_30_0 debugkit_data_file (file (create)))
+(allow installd_30_0 oplus_translator_prop (file (getattr ioctl map open read)))
+(allow installd_30_0 statsd_30_0 (unix_dgram_socket (sendto)))
+(allow installd_30_0 proc_devinfo_file (dir (getattr search)))
+EOF_SELINUX_EXTRA
+    fi
+done
+
+# Shared helper: apply Touch, Input Resampling, IME 60Hz-block & Dolphin-disable props
+_port::apply_touch_dolphin_props() {
+    local prop_file="$1"
+    [[ -f "$prop_file" ]] || return 0
+    local kv k
+    for kv in \
+        "ro.input.resampling=false" \
+        "sys.input.resample.latency=0" \
+        "debug.sf.enable_gl_backpressure=0" \
+        "ro.min_pointer_dur=8" \
+        "debug.sf.skip_dolphin=true" \
+        "debug.ime.lowerfps.allow=false" \
+        "vendor.perf.dolphin.enable=false" \
+        "vendor.perf.phr.enable=false" \
+        "vendor.perf.gpu_jank_detect.enable=false" \
+        "vendor.qape.enable.target_fps=false" \
+        "debug.vendor.perf.smart_touch=false" \
+        "debug.vendor.perf.smart_touch.move=false"
+    do
+        k="${kv%%=*}"
+        sed -i "/^${k}=/d" "$prop_file"
+        echo "$kv" >> "$prop_file"
+    done
+}
+
+# Touch & Input Latency Optimizations + Disable Dolphin completely (my_manifest)
+_port::apply_touch_dolphin_props "build/portrom/images/my_manifest/build.prop"
+
+# Enable Gallery AI Editor via OnePlus RE879AL1 odm identity
+if [[ -f build/portrom/images/odm/build.prop ]]; then
+    python3 - << 'EOF_ODM_AI_EDITOR'
+p = "build/portrom/images/odm/build.prop"
+lines = open(p, encoding="utf-8").read().splitlines()
+drop_keys = {"ro.product.brand.ui", "ro.vendor.oplus.market.name"}
+set_kv = {
+    "ro.product.manufacturer": "OnePlus",
+    "ro.product.brand": "OnePlus",
+    "ro.product.device": "RE879AL1",
+    "ro.commonsoft.ota": "RE879AL1",
+    "ro.product.authentication": "2021CP6116",
+    "ro.rom.featrue": "allnet",
+}
+out, seen = [], set()
+for l in lines:
+    if "=" in l and not l.lstrip().startswith("#"):
+        k = l.split("=", 1)[0].strip()
+        if k in drop_keys:
+            continue
+        if k in set_kv:
+            if k not in seen:
+                out.append(f"{k}={set_kv[k]}")
+                seen.add(k)
+            continue
+    out.append(l)
+for k, v in set_kv.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
+EOF_ODM_AI_EDITOR
+fi
 
 # Native Lock-Screen, Capsule & AOD Lyrics and SystemUI optimizations already handled in main build step
 
@@ -3159,9 +3749,19 @@ fi
 if [[ $port_android_version -lt 16 ]];then
 
     if [[ $base_device_family == "OPSM8250" ]] || [[ $base_device_family == "OPSM8350" ]];then
-        add_prop_v2 "persist.sys.oplus.anim_level" "1"
+        add_prop_v2 "persist.sys.oplus.anim_level" "2"
+        add_prop_v2 "ro.oplus.anim_level" "2"
+        add_prop_v2 "persist.sys.oplus.anim.lv" "2"
+        add_prop_v2 "ro.oplus.anim.lv" "2"
+        add_prop_v2 "persist.sys.oplus.systemui.dynamic_blur" "true"
+        add_prop_v2 "ro.oplus.systemui.dynamic_blur" "true"
     else
-        add_prop_v2 "persist.sys.oplus.anim_level" "1"
+        add_prop_v2 "persist.sys.oplus.anim_level" "2"
+        add_prop_v2 "ro.oplus.anim_level" "2"
+        add_prop_v2 "persist.sys.oplus.anim.lv" "2"
+        add_prop_v2 "ro.oplus.anim.lv" "2"
+        add_prop_v2 "persist.sys.oplus.systemui.dynamic_blur" "true"
+        add_prop_v2 "ro.oplus.systemui.dynamic_blur" "true"
     fi
 fi
 add_prop_v2 "ro.sf.lcd_density" "${base_rom_density}"
@@ -3185,6 +3785,10 @@ fi
 cp -rf build/baserom/images/my_product/etc/permissions/*.xml build/portrom/images/my_product/etc/permissions/
 cp -rf build/baserom/images/my_product/etc/extension/*.xml build/portrom/images/my_product/etc/extension/
 cp -rf  build/baserom/images/my_product/etc/refresh_rate_config.xml build/portrom/images/my_product/etc/refresh_rate_config.xml
+if [[ -f build/portrom/images/my_product/etc/refresh_rate_config.xml ]]; then
+    # Stop ColorOS from dropping to 60 Hz 1s after IME opens (causes fast-typing lag)
+    sed -i 's/inputMethodLowRate="true"/inputMethodLowRate="false"/g' build/portrom/images/my_product/etc/refresh_rate_config.xml
+fi
 
 #cp -rf build/baserom/images/my_product/etc/extension/*.xml build/portrom/images/my_product/etc/extension/
 
@@ -3941,7 +4545,7 @@ PYEOF_2047
 
     # Inject verified 2047-level display brightness mapping & usehwc=1
     if [[ -f build/portrom/images/my_product/build.prop ]]; then
-        sed -i -E '/^(ro\.oplus\.display\.brightness\.(xs|ys|hbm_ys|default_brightness|normal_max_brightness|max_brightness|normal_min_brightness|min_light_in_dnm|remap|min_settings\.rm)|ro\.display\.brightness\.(brightness\.mode|new\.animation|mode\.exp\.per_20|curve\.name)|persist\.brightness\.apollo\.usehwc|persist\.sys\.oplus\.anim_level)=/d' build/portrom/images/my_product/build.prop
+        sed -i -E '/^(ro\.oplus\.display\.brightness\.(xs|ys|hbm_ys|default_brightness|normal_max_brightness|max_brightness|normal_min_brightness|min_light_in_dnm|remap|min_settings\.rm)|ro\.display\.brightness\.(brightness\.mode|new\.animation|mode\.exp\.per_20|curve\.name)|persist\.brightness\.apollo\.usehwc|persist\.sys\.oplus\.anim_level|ro\.oplus\.anim_level|persist\.sys\.oplus\.anim\.lv|ro\.oplus\.anim\.lv|persist\.sys\.oplus\.systemui\.dynamic_blur|ro\.oplus\.systemui\.dynamic_blur)=/d' build/portrom/images/my_product/build.prop
         cat << 'EOF_BRIGHTNESS' >> build/portrom/images/my_product/build.prop
 
 # Verified 2047-level Brightness Mapping (min=15, max=2047, HBM=4095)
@@ -3953,8 +4557,13 @@ ro.oplus.display.brightness.normal_max_brightness=2047
 ro.oplus.display.brightness.default_brightness=1024
 ro.display.brightness.mode.exp.per_20=410
 ro.oplus.display.brightness.min_settings.rm=1,1,25,15.0,2.5#0
-persist.sys.oplus.anim_level=1
-ro.oplus.anim_level=1
+persist.sys.oplus.anim_level=2
+persist.sys.oplus.upgrade_anim_level=2
+ro.oplus.anim_level=2
+persist.sys.oplus.anim.lv=2
+ro.oplus.anim.lv=2
+persist.sys.oplus.systemui.dynamic_blur=true
+ro.oplus.systemui.dynamic_blur=true
 persist.sys.oplus.gpu_panel.disable=true
 persist.vendor.qspm.enable=false
 
@@ -4078,6 +4687,27 @@ EOF_BRIGHTNESS
         chmod 755 build/portrom/images/system_ext/xbin/resetprop 2>/dev/null || true
         chmod 755 build/portrom/images/system_ext/xbin/xeu_toolbox 2>/dev/null || true
         chmod 644 build/portrom/images/system_ext/etc/init/init.xeu.ext.rc 2>/dev/null || true
+        if [[ -f build/portrom/images/system_ext/etc/init/init.xeu.ext.rc ]]; then
+            # Run display/touch latency props before SurfaceFlinger & system_server start
+            python3 - << 'EOF_XEU_TOUCH'
+p = "build/portrom/images/system_ext/etc/init/init.xeu.ext.rc"
+txt = open(p, encoding="utf-8").read()
+early = (
+    "# Early Touch/Display Latency Fixes (must run before SurfaceFlinger & system_server)\n"
+    "on post-fs\n"
+    "    setprop sys.input.resample.latency 0\n"
+    "    setprop debug.sf.skip_dolphin true\n"
+    "    setprop debug.sf.enable_gl_backpressure 0\n"
+    "    setprop debug.ime.lowerfps.allow false\n\n"
+)
+if "on post-fs\n" not in txt:
+    txt = early + txt
+if "resetprop sys.input.resample.latency 0" not in txt:
+    txt = txt.rstrip() + "\n    # Ensure input resample latency stays 0\n    exec u:r:init:s0 root root -- /system_ext/xbin/resetprop sys.input.resample.latency 0\n"
+open(p, "w", encoding="utf-8").write(txt)
+EOF_XEU_TOUCH
+        fi
+
         if [[ -f build/portrom/images/config/system_ext_file_contexts ]]; then
             if ! grep -q "init\.xeu\.ext\.rc" build/portrom/images/config/system_ext_file_contexts; then
                 echo "/system_ext/etc/init/init\.xeu\.ext\.rc  u:object_r:system_file:s0" >> build/portrom/images/config/system_ext_file_contexts
@@ -4087,6 +4717,18 @@ EOF_BRIGHTNESS
             fi
         fi
     fi
+
+    # Remove libdolphin.so completely so neither SurfaceFlinger nor app libgui/libinput can load Dolphin
+    rm -f build/portrom/images/system_ext/lib64/libdolphin.so build/portrom/images/system_ext/lib/libdolphin.so
+    if [[ -f build/portrom/images/config/system_ext_fs_config ]]; then
+        sed -i '/libdolphin\.so/d' build/portrom/images/config/system_ext_fs_config
+    fi
+    if [[ -f build/portrom/images/config/system_ext_file_contexts ]]; then
+        sed -i '/libdolphin\\\.so/d' build/portrom/images/config/system_ext_file_contexts
+    fi
+
+    # Also set touch/Dolphin/IME props in system_ext/etc/build.prop so init loads them before SurfaceFlinger
+    _port::apply_touch_dolphin_props "build/portrom/images/system_ext/etc/build.prop"
 
     # -------------------------------------------------------------
     # 2.3 Fix Incoming SMS Reception on ColorOS 17 (disable modem poweron optimization)

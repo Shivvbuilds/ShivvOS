@@ -2143,7 +2143,7 @@ if false && [[ $ota_patched == "false" ]];then
 fi
 
 
-    EXTENDED_MODELS=("PJF110" "PEEM00" "PEDM00" "LE2120" "LE2121" "LE2123" "KB2000" "KB2001" "KB2005" "KB2003" "LE2110" "LE2111" "LE2112" "LE2113" "IN2010" "IN2011" "IN2012" "IN2013" "IN2020" "IN2021" "IN2022" "IN2023")
+    EXTENDED_MODELS=("PJF110" "PEEM00" "PEDM00" "LE2120" "LE2121" "LE2123" "KB2000" "KB2001" "KB2005" "KB2003" "LE2110" "LE2111" "LE2112" "LE2113" "IN2010" "IN2011" "IN2012" "IN2013" "IN2020" "IN2021" "IN2022" "IN2023" "RMX3371" "RMX3370" "RMX3372" "${base_product_device}")
 
     targetAIUnit=$(find build/portrom/images/ -type f -name "AIUnit.apk" -print -quit)
     MODEL=PLG110
@@ -2164,11 +2164,11 @@ fi
         cp -p -- "${targetAIUnit}" "tmp/$(basename "${targetAIUnit}").bak" || exit 1
         apk_decode "${targetAIUnit}" tmp/AIUnit --artifact AIUnit.apk ${extra_args:-} || exit 1
         find tmp/AIUnit -type f -name "*.smali" -exec sed -i "s/sget-object \([vp][0-9]\+\), Landroid\/os\/Build;->MODEL:Ljava\/lang\/String;/const-string \1, \"$MODEL\"/g" {} +
-        targetSmali=$(find tmp/AIUnit -type f -name "UnitConfig.smali" -print -quit)
+        targetSmali=$(find tmp/AIUnit -type f \( -name "UnitConfig.smali" -o -name "DefaultConfigBehavior.smali" \) -print -quit)
         if [[ -n "${targetSmali}" ]]; then
             python3 bin/patchmethod_v2.py "${targetSmali}" isAllWhiteConditionMatch || exit 1
             python3 bin/patchmethod_v2.py "${targetSmali}" isWhiteConditionsMatch || exit 1
-            python3 bin/patchmethod_v2.py "${targetSmali}" isSupport || exit 1
+            python3 bin/patchmethod_v2.py "${targetSmali}" isSupported || python3 bin/patchmethod_v2.py "${targetSmali}" isSupport || exit 1
         fi
 
         unit_config_list=$(find tmp/AIUnit -type f -name "unit_config_list.json" -print -quit)
@@ -2228,7 +2228,7 @@ if ensure_resource_available "devices/common/xeutoolbox.zip" && [[ $base_android
     unzip -o devices/common/xeutoolbox.zip -d build/portrom/images/
 fi
 
-if [[ $base_android_version -lt 15 ]];then
+if [[ ${base_product_first_api_level:-0} -lt 34 || $base_android_version -lt 15 ]];then
     targetGallery=$(find build/portrom/images/ -type f -name "OppoGallery2.apk" -print -quit)
     if [[ -f build/${app_patch_folder}/patched/OppoGallery2.apk ]]; then
             blue "复制已经处理过的OppoGallery2"

@@ -1571,6 +1571,7 @@ debloat_list=(
     "my_stock/priv-app/BlackListApp"
     "my_stock/priv-app/SceneService"
     "my_stock/app/SceneMode"
+    "my_stock/app/Music"
     "my_product/app/CalendarGoogle"
     "my_product/priv-app/Wellbeing"
     "my_product/priv-app/GoogleOdad"

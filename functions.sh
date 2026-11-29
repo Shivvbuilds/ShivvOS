@@ -465,6 +465,58 @@ apk_build() {
     esac
 }
 
+# Rebuild an APK while keeping original compiled resources and v2/v3 signing block.
+# Usage: apk_rebuild_keep_res <stock_apk> <decoded_dir> <out_apk> <artifact_name> [extra_zip_entry ...]
+apk_rebuild_keep_res() {
+    local stock_apk="$1"
+    local decoded_dir="$2"
+    local out_apk="$3"
+    local artifact="$4"
+    shift 4
+
+    local work_tmp="${work_dir:-.}/tmp"
+    mkdir -p "${work_tmp}" "$(dirname "${out_apk}")" || return 1
+    local tmp_built="${work_tmp}/${artifact}.apkeditor.apk"
+    local tmp_unaligned="${work_tmp}/${artifact}.unaligned.apk"
+    local zipalign_bin="${work_dir:-.}/otatools/bin/zipalign"
+    [[ -x "${zipalign_bin}" ]] || zipalign_bin="$(command -v zipalign 2>/dev/null || true)"
+    [[ -n "${zipalign_bin}" ]] || {
+        error "未找到 zipalign" "zipalign not found"
+        return 1
+    }
+
+    apk_build "${decoded_dir}" "${tmp_built}" --artifact "${artifact}" ${extra_args:-} || {
+        rm -f -- "${tmp_built}"
+        return 1
+    }
+    python3 bin/apk_swap_dex.py "${stock_apk}" "${tmp_built}" "${tmp_unaligned}" "$@" || {
+        rm -f -- "${tmp_built}" "${tmp_unaligned}"
+        return 1
+    }
+    "${zipalign_bin}" -f -p 4 "${tmp_unaligned}" "${out_apk}" || {
+        rm -f -- "${tmp_built}" "${tmp_unaligned}"
+        return 1
+    }
+    if python3 - "${stock_apk}" <<'EOF_HAS_SIGBLOCK'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+i = data.rfind(b"PK\x05\x06", max(0, len(data) - 65557))
+if i < 0:
+    sys.exit(1)
+_, cd_off = struct.unpack_from("<II", data, i + 12)
+if cd_off == 0xFFFFFFFF or cd_off < 24:
+    sys.exit(1)
+sys.exit(0 if data[cd_off - 16:cd_off] == b"APK Sig Block 42" else 1)
+EOF_HAS_SIGBLOCK
+    then
+        python3 bin/apk_copy_sigblock.py "${stock_apk}" "${out_apk}" || {
+            rm -f -- "${tmp_built}" "${tmp_unaligned}"
+            return 1
+        }
+    fi
+    rm -f -- "${tmp_built}" "${tmp_unaligned}"
+}
+
 
 
 extract_partition() {
@@ -2224,6 +2276,7 @@ _port::patch_performance_sepolicy() {
     mv -f "${debug_tmp}" "${odm_dir}/precompiled_sepolicy_debug" || return 1
 }
 
+
 _port::patch_display_panel_sepolicy() {
     [[ "${base_product_device:-}" == OP4E5D ]] || return 0
     case "${port_android_version:-}" in 15|16|17) ;; *) return 0 ;; esac
@@ -2267,6 +2320,64 @@ _port::patch_display_panel_sepolicy() {
     fi
     mv -f "${prod_tmp}" "${odm_dir}/precompiled_sepolicy" || return 1
     mv -f "${debug_tmp}" "${odm_dir}/precompiled_sepolicy_debug" || return 1
+}
+
+# Recompile odm/etc/selinux/precompiled_sepolicy* from the live CIL trees and
+# refresh the .sha256 stamps so second-stage init always loads the updated split
+# policy directly instead of falling back to an on-device compile.
+_port::recompile_odm_precompiled_sepolicy() {
+    local image_root="build/portrom/images"
+    local odm_dir="${image_root}/odm/etc/selinux"
+    local vendor_dir="${image_root}/vendor/etc/selinux"
+    local system_ext_dir="${image_root}/system_ext/etc/selinux"
+    local product_dir="${image_root}/product/etc/selinux"
+    local vendor_cil="${vendor_dir}/vendor_sepolicy.cil"
+    local vendor_debug_cil="${vendor_dir}/vendor_sepolicy_debug.cil"
+    [[ -d "${odm_dir}" && -f "${vendor_cil}" && -f "${vendor_debug_cil}" ]] || return 0
+
+    local policy_version compiler prod_tmp debug_tmp
+    policy_version="$(_port::selinux_policy_version)" || return 0
+    compiler="$(_port::selinux_find_compiler 2>/dev/null)" || {
+        yellow "未找到 secilc，跳过 ODM precompiled_sepolicy 同步" "secilc unavailable; skipping ODM precompiled_sepolicy refresh"
+        return 0
+    }
+
+    prod_tmp=$(mktemp "${odm_dir}/.precompiled_sepolicy.XXXXXX") || return 1
+    debug_tmp=$(mktemp "${odm_dir}/.precompiled_sepolicy_debug.XXXXXX") || { rm -f "${prod_tmp}"; return 1; }
+    if ! _port::selinux_compile_split_policy "${prod_tmp}" "${vendor_cil}" \
+        "${vendor_dir}/plat_pub_versioned.cil" \
+        "${system_ext_dir}/system_ext_sepolicy.cil" \
+        "${product_dir}/product_sepolicy.cil" "${policy_version}" || \
+       ! _port::selinux_compile_split_policy "${debug_tmp}" "${vendor_debug_cil}" \
+        "${vendor_dir}/plat_pub_versioned_debug.cil" \
+        "${system_ext_dir}/system_ext_sepolicy_debug.cil" \
+        "${product_dir}/product_sepolicy_debug.cil" "${policy_version}"; then
+        rm -f "${prod_tmp}" "${debug_tmp}"
+        error "ODM precompiled_sepolicy 编译失败" "ODM precompiled_sepolicy compile failed"
+        return 1
+    fi
+
+    mv -f "${prod_tmp}" "${odm_dir}/precompiled_sepolicy" || return 1
+    mv -f "${debug_tmp}" "${odm_dir}/precompiled_sepolicy_debug" || return 1
+    chmod 0644 "${odm_dir}/precompiled_sepolicy" "${odm_dir}/precompiled_sepolicy_debug" || return 1
+
+    # Sync precompiled_sepolicy.*.sha256 with the exact split CIL inputs read by init
+    local plat_se="${image_root}/system/system/etc/selinux/plat_sepolicy.cil"
+    local plat_map="${image_root}/system/system/etc/selinux/mapping/${policy_version}.cil"
+    local prod_se="${product_dir}/product_sepolicy.cil"
+    local prod_map="${product_dir}/mapping/${policy_version}.cil"
+    local sysext_se="${system_ext_dir}/system_ext_sepolicy.cil"
+    local sysext_map="${system_ext_dir}/mapping/${policy_version}.cil"
+    if [[ -f "${plat_se}" && -f "${plat_map}" ]]; then
+        cat "${plat_se}" "${plat_map}" | sha256sum | awk '{print $1}' > "${odm_dir}/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256"
+    fi
+    if [[ -f "${prod_se}" && -f "${prod_map}" ]]; then
+        cat "${prod_se}" "${prod_map}" | sha256sum | awk '{print $1}' > "${odm_dir}/precompiled_sepolicy.product_sepolicy_and_mapping.sha256"
+    fi
+    if [[ -f "${sysext_se}" && -f "${sysext_map}" ]]; then
+        cat "${sysext_se}" "${sysext_map}" | sha256sum | awk '{print $1}' > "${odm_dir}/precompiled_sepolicy.system_ext_sepolicy_and_mapping.sha256"
+    fi
+    green "已重新编译 ODM precompiled_sepolicy 并同步 SHA256" "Recompiled ODM precompiled_sepolicy and synced SHA256 digests"
 }
 _port::postdata_badging_lines() {
     local apk="$1"
@@ -2465,6 +2576,85 @@ _port::postdata_disable_incompatible_loc_sys_service() {
     fi
     green "已禁用依赖 AIDL GNSS 的 loc_sys_service，保留旧 HIDL GNSS" \
         "Disabled the AIDL-dependent loc_sys_service; legacy HIDL GNSS remains enabled"
+}
+
+# Disable init triggers that loop/abort on legacy 4.19 kernels without AF_VSOCK
+# (traced fails binding vsock://-1:2010) and userdebug-only QTI vendor exec domains
+# (u:r:vendor-qti-testscripts:s0, u:r:qti_init_shell:s0) absent from user sepolicy.
+_port::postdata_disable_incompatible_traced_and_vendor_debug() {
+    local images_root="$1"
+    local backup_root="$2"
+    local perfetto_rc="${images_root}/system/system/etc/init/perfetto.rc"
+
+    if [[ -f "${perfetto_rc}" ]]; then
+        _port::postdata_backup_once "${perfetto_rc}" \
+            "${backup_root}/originals/system/system/etc/init/perfetto.rc" || return 1
+        python3 - "${perfetto_rc}" << 'EOF_PERFETTO_RC' || return 1
+import sys
+
+path = sys.argv[1]
+orig = open(path, encoding="utf-8").read().splitlines(keepends=True)
+out = []
+section = None
+marker = "# Disabled: kernel lacks AF_VSOCK for traced"
+for line in orig:
+    stripped = line.strip()
+    if stripped.startswith("on ") or stripped.startswith("service "):
+        section = stripped
+    if section == "on property:persist.device_config.global_settings.sys_traced=1" and stripped == "setprop persist.traced.enable 1":
+        out.append(f"    {marker}\n")
+        out.append("    setprop persist.traced.enable 0\n")
+        continue
+    if section == 'on property:persist.traced.enable=1 && property:debug.atrace.user_initiated=""' and stripped == "start traced_probes":
+        out.append(f"    {marker}\n")
+        out.append("    stop traced_probes\n")
+        continue
+    if section == "on property:persist.traced.enable=1" and stripped in ("start traced", "start traced_probes"):
+        svc = stripped.split()[1]
+        out.append(f"    {marker}\n")
+        out.append(f"    stop {svc}\n")
+        if svc == "traced":
+            out.append("    setprop persist.traced.enable 0\n")
+        continue
+    out.append(line)
+
+new_text = "".join(out)
+if new_text != "".join(orig):
+    open(path, "w", encoding="utf-8").write(new_text)
+EOF_PERFETTO_RC
+        green "已禁用缺少 AF_VSOCK 的 traced 重启循环" "Disabled vsock-dependent traced restart loop in perfetto.rc"
+    fi
+
+    local rel rc_file
+    for rel in \
+        "vendor/etc/init/hw/init.qcom.usb.rc" \
+        "vendor/etc/init/hw/init.qti.ufs.rc" \
+        "vendor/etc/init/hw/init.wlan.qcom.rc"; do
+        rc_file="${images_root}/${rel}"
+        [[ -f "${rc_file}" ]] || continue
+        _port::postdata_backup_once "${rc_file}" "${backup_root}/originals/${rel}" || return 1
+        python3 - "${rc_file}" << 'EOF_VENDOR_DEBUG_RC' || return 1
+import re, sys
+
+path = sys.argv[1]
+orig = open(path, encoding="utf-8").read().splitlines(keepends=True)
+pattern = re.compile(r'^([ \t]*)(exec(?:_background)?[ \t]+u:r:(?:vendor-qti-testscripts|qti_init_shell):s0\b.*)$')
+out = []
+changed = False
+for line in orig:
+    m = pattern.match(line.rstrip("\r\n"))
+    if m:
+        indent, body = m.group(1), m.group(2)
+        eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+        out.append(f"{indent}# Disabled (userdebug-only domain missing in user sepolicy): {body}{eol}")
+        changed = True
+    else:
+        out.append(line)
+if changed:
+    open(path, "w", encoding="utf-8").write("".join(out))
+EOF_VENDOR_DEBUG_RC
+    done
+    green "已清理 userdebug 专用 vendor init debug exec 项" "Disabled userdebug-only vendor init debug exec hooks"
 }
 
 _port::postdata_patch_framework_vintf_compat() {
@@ -3133,6 +3323,7 @@ _port::stage_postdata_compat() {
         # and repacks the EROFS images.
         _port::postdata_install_omapi_manifest "${images_root}" "${backup_root}" || return 1
         _port::postdata_disable_incompatible_loc_sys_service "${images_root}" "${backup_root}" || return 1
+        _port::postdata_disable_incompatible_traced_and_vendor_debug "${images_root}" "${backup_root}" || return 1
         _port::postdata_patch_framework_vintf_compat "${images_root}" "${backup_root}" || return 1
         _port::postdata_patch_nfc_defaults "${images_root}" "${backup_root}" || return 1
         _port::postdata_install_vendor_ueventd_compat "${images_root}" "${backup_root}" || return 1
@@ -3635,4 +3826,307 @@ _port::teesim_append_system_ext_cil() {
 ; ---- oplus TEE simulator system_ext additions (stage 475) ----
 (allow oplus_teesim_daemon oplus_public_data_file (dir (search getattr open read)))
 EOF
+}
+
+pin_system_32bit_contexts() {
+    local system_file_contexts="build/portrom/images/config/system_file_contexts"
+    [[ -f "${system_file_contexts}" ]] || return 0
+    pin_context() {
+        python3 - "${system_file_contexts}" "$1" "$2" <<'EOF_PIN_CTX'
+import sys
+path, key, ctx = sys.argv[1:4]
+lines = open(path, "r", encoding="utf-8").read().splitlines(True)
+out = [f"{key} {ctx}\n" if l.startswith(key + " ") else l for l in lines]
+if not any(l.startswith(key + " ") for l in lines):
+    out.append(f"{key} {ctx}\n")
+open(path, "w", encoding="utf-8").writelines(out)
+EOF_PIN_CTX
+    }
+    [[ -e build/portrom/images/system/system/bin/init ]] && pin_context '/system/system/bin/init' 'u:object_r:init_exec:s0'
+    [[ -e build/portrom/images/system/system/bin/app_process32 ]] && pin_context '/system/system/bin/app_process32' 'u:object_r:zygote_exec:s0'
+    [[ -e build/portrom/images/system/system/bin/linker ]] && pin_context '/system/system/bin/linker' 'u:object_r:system_linker_exec:s0'
+    [[ -e build/portrom/images/system/system/bin/bootstrap/linker ]] && pin_context '/system/system/bin/bootstrap/linker' 'u:object_r:system_linker_exec:s0'
+    [[ -e build/portrom/images/system/system/bin/mediaserver ]] && pin_context '/system/system/bin/mediaserver' 'u:object_r:mediaserver_exec:s0'
+    [[ -e build/portrom/images/system/system/etc/init/hw/init.zygote64_32.rc ]] && pin_context '/system/system/etc/init/hw/init\.zygote64_32\.rc' 'u:object_r:system_file:s0'
+    [[ -d build/portrom/images/system/system/framework/arm ]] && pin_context '/system/system/framework/arm' 'u:object_r:system_file:s0'
+    [[ -e build/portrom/images/system/system/bin/bootctl_hidl ]] && pin_context '/system/system/bin/bootctl_hidl' 'u:object_r:system_file:s0'
+    return 0
+}
+
+a17_patch_vendor_context_file() {
+    local a17_contexts_file="$1"
+    local a17_backup_file="$2"
+    local a17_tmp_file="${a17_contexts_file}.a17.$$"
+
+    [[ -f "${a17_contexts_file}" ]] || return 2
+    if [[ ! -e "${a17_backup_file}" ]];then
+        mkdir -p "$(dirname "${a17_backup_file}")" || return 1
+        cp -p "${a17_contexts_file}" "${a17_backup_file}" || return 1
+    fi
+
+    # Keep explicit overlay APK entries compatible with Android 17's
+    # vendor_overlay_file type.  The recursive rule below covers any other
+    # vendor overlay files introduced by the port.
+    if ! awk '
+        BEGIN {
+            count = split("FrameworksResTarget_Vendor SecureElementResTarget_Vendor WifiResMainlineTarget WifiResMainlineTarget_spf WifiResTarget WifiResTarget_spf", names, " ");
+        }
+        {
+            for (i = 1; i <= count; ++i) {
+                if (index($0, "/vendor/overlay/" names[i]) == 1)
+                    sub(/u:object_r:vendor_file:s0[[:space:]]*$/, "u:object_r:vendor_overlay_file:s0");
+            }
+            print;
+        }
+    ' "${a17_contexts_file}" > "${a17_tmp_file}";then
+        rm -f "${a17_tmp_file}"
+        return 1
+    fi
+    mv -f "${a17_tmp_file}" "${a17_contexts_file}" || {
+        rm -f "${a17_tmp_file}"
+        return 1
+    }
+
+    grep -Fq '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' "${a17_contexts_file}" || \
+        printf '%s\n' '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' >> "${a17_contexts_file}" || return 1
+    grep -Eq '^/dev/ion[[:space:]]' "${a17_contexts_file}" || \
+        printf '%s\n' '/dev/ion u:object_r:ion_device:s0' >> "${a17_contexts_file}" || return 1
+    grep -Fq '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' "${a17_contexts_file}" && \
+        grep -Eq '^/dev/ion[[:space:]]+u:object_r:ion_device:s0$' "${a17_contexts_file}"
+}
+
+_port::repack_partition() {
+    local pname="$1"
+    local ptype="${2:-EROFS}"
+    local copy_out_dir="${3:-}"
+    local img_root="build/portrom/images/${pname}"
+    local fs_config="build/portrom/images/config/${pname}_fs_config"
+    local file_contexts="build/portrom/images/config/${pname}_file_contexts"
+    local out_img="build/portrom/images/${pname}.img"
+
+    [[ -d "${img_root}" ]] || return 0
+    if [[ ! -f "${fs_config}" || ! -f "${file_contexts}" ]]; then
+        error "缺少 ${pname} 打包配置" "Missing ${pname} packing configuration"
+        return 1
+    fi
+
+    local thisSize
+    thisSize="$(port_tree_size_bytes "${img_root}")" || return 1
+    blue "以[${ptype}]文件系统打包[${pname}.img]" "Packing [${pname}.img] with [${ptype}] filesystem"
+
+    chmod 644 "${img_root}/build.prop" "${img_root}/etc/build.prop" 2>/dev/null || true
+    python3 bin/fspatch.py "${img_root}" "${fs_config}" || return 1
+    python3 bin/contextpatch.py "${img_root}" "${file_contexts}" || return 1
+
+    if [[ "${pname}" == "system" ]]; then
+        pin_system_32bit_contexts || return 1
+    fi
+    if [[ "${pname}" == "vendor" ]] && [[ "${port_android_version:-}" == "17" || -f "build/diagnostics/a17-compat/originals/vendor-file-contexts" ]]; then
+        if ! a17_patch_vendor_context_file \
+            "${file_contexts}" \
+            "build/diagnostics/a17-compat/originals/vendor-file-contexts"; then
+            error "重打包前最终 vendor_file_contexts 校验失败" \
+                "Final vendor_file_contexts validation failed before repack"
+            return 1
+        fi
+    fi
+
+    if [[ "${ptype}" == "EXT" ]]; then
+        if ! _port::pack_partition_ext4 "${pname}" "${img_root}" "${fs_config}" "${file_contexts}" "${out_img}" "${thisSize}"; then
+            error "以 [${ptype}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
+            return 1
+        fi
+        green "成功以 [ext4] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [ext4] format"
+    else
+        if ! _port::pack_partition_erofs "${pname}" "${img_root}" "${fs_config}" "${file_contexts}" "${out_img}"; then
+            error "以 [${ptype}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
+            return 1
+        fi
+        green "成功以 [erofs] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [erofs] format"
+    fi
+
+    if [[ -n "${copy_out_dir}" ]]; then
+        mkdir -p "${copy_out_dir}" || return 1
+        cp -f -- "${out_img}" "${copy_out_dir}/${pname}.img" || return 1
+        green "已同步 [${pname}.img] -> ${copy_out_dir}/${pname}.img" "Copied [${pname}.img] -> ${copy_out_dir}/${pname}.img"
+    fi
+}
+
+_port::run_repack_mode() {
+    local ptype="$1"
+    local copy_out_dir="$2"
+    shift 2
+    local -a targets=()
+    local arg part
+
+    for arg in "$@"; do
+        IFS=',' read -r -a split_parts <<< "${arg}"
+        for part in "${split_parts[@]}"; do
+            [[ -n "${part}" ]] || continue
+            if [[ "${part}" == "debloat" ]]; then
+                targets+=("system_ext" "my_product" "my_stock")
+            else
+                targets+=("${part}")
+            fi
+        done
+    done
+
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        IFS=' ' read -r -a targets <<< "${super_list}"
+    fi
+
+    if [[ "${copy_out_dir}" == "AUTO" ]]; then
+        local detected_dev="RE54E4L1"
+        if [[ -f "build/portrom/images/my_manifest/build.prop" ]]; then
+            local mdev
+            mdev="$(grep -m1 '^ro\.product\.device=' build/portrom/images/my_manifest/build.prop 2>/dev/null | cut -d= -f2 || true)"
+            [[ -n "${mdev}" ]] && detected_dev="${mdev}"
+        fi
+        copy_out_dir="out/target/product/${detected_dev}/IMAGES"
+    fi
+
+    local packed=0
+    for part in "${targets[@]}"; do
+        if [[ ! -d "build/portrom/images/${part}" ]]; then
+            yellow "跳过不存在的分区目录: build/portrom/images/${part}" "Skipping missing partition dir: build/portrom/images/${part}"
+            continue
+        fi
+        _port::repack_partition "${part}" "${ptype}" "${copy_out_dir}" || return 1
+        packed=$((packed + 1))
+    done
+
+    if [[ "${packed}" -eq 0 ]]; then
+        error "没有找到可打包的分区目录" "No unpacked partition directories found to repack"
+        return 1
+    fi
+    green "分区分包完成 (${packed} 个分区)" "Repack complete (${packed} partition(s))"
+}
+
+_port::run_flashable_zip_mode() {
+    local mode="$1"
+    local base_zip="$2"
+    local imgs_dir="$3"
+    local out_zip="$4"
+    local parts_csv="$5"
+    local rom_title="$6"
+    local rom_build="$7"
+
+    python3 - "${mode}" "${base_zip}" "${imgs_dir}" "${out_zip}" "${parts_csv}" "${rom_title}" "${rom_build}" << 'EOF_FLASH_ZIP'
+import hashlib, os, shutil, subprocess, sys, tempfile, time, zipfile
+
+mode, base_zip, imgs_dir, out_zip, parts_csv, rom_title, rom_build = sys.argv[1:8]
+
+DEFAULT_BUILD_PARTS = [
+    "my_bigball", "my_carrier", "my_company", "my_engineering",
+    "my_heytap", "my_manifest", "my_preload", "my_product",
+    "my_region", "my_stock", "product", "system", "system_ext",
+]
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(16 * 1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+def zstd_compress(src, dst):
+    subprocess.run(["zstd", "-6", "-T0", "-f", src, "-o", dst], check=True)
+
+if mode == "build":
+    if not base_zip or not os.path.isfile(base_zip):
+        sys.exit(f"Missing --base-zip: {base_zip}")
+    if not out_zip:
+        sys.exit("Missing --out-zip for --flashable-zip")
+    parts = [p.strip() for p in parts_csv.split(",") if p.strip()] if parts_csv else DEFAULT_BUILD_PARTS
+    stage_dir = tempfile.mkdtemp(prefix="port_flashzip_")
+    try:
+        os.makedirs(os.path.join(stage_dir, "images"), exist_ok=True)
+        entries = {}
+        with zipfile.ZipFile(base_zip, "r") as zin:
+            for item in zin.infolist():
+                if (item.filename.startswith(("META-INF/", "tools/", "firmware/")) or
+                    item.filename == "firmware.list" or
+                    item.filename in ("images/odm.img.zst", "images/vendor.img.zst")):
+                    zin.extract(item, stage_dir)
+            for line in zin.read("images.list").decode("utf-8").splitlines():
+                if line.startswith(("odm ", "vendor ")):
+                    entries[line.split()[0]] = line
+        if "odm" not in entries or "vendor" not in entries:
+            sys.exit("Base zip images.list missing odm or vendor baseline entries")
+        for pname in parts:
+            img_path = os.path.join(imgs_dir, f"{pname}.img")
+            zst_path = os.path.join(stage_dir, "images", f"{pname}.img.zst")
+            if not os.path.isfile(img_path):
+                sys.exit(f"Missing image: {img_path}")
+            entries[pname] = f"{pname} {os.path.getsize(img_path)} {sha256_file(img_path)}"
+            zstd_compress(img_path, zst_path)
+        with open(os.path.join(stage_dir, "images.list"), "w", newline="\n", encoding="utf-8") as f:
+            for k in sorted(entries):
+                f.write(entries[k] + "\n")
+        if rom_title or rom_build:
+            info = (
+                "========================================\n"
+                f"         {rom_title or 'ColorOS Port'}\n"
+                f"         Build: {rom_build or 'Custom'}\n"
+                f"         Date : {time.strftime('%Y-%m-%d')}\n"
+                "========================================\n"
+            )
+            with open(os.path.join(stage_dir, "rom_info.txt"), "w", newline="\n", encoding="utf-8") as f:
+                f.write(info)
+        tmp_zip = out_zip + ".tmp"
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zout:
+            for root, _, files in os.walk(stage_dir):
+                for fn in sorted(files):
+                    fp = os.path.join(root, fn)
+                    zout.write(fp, os.path.relpath(fp, stage_dir).replace("\\", "/"))
+        os.replace(tmp_zip, out_zip)
+        print(f"Flashable ZIP created: {out_zip} ({os.path.getsize(out_zip):,} bytes)")
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+elif mode == "update":
+    if not out_zip or not os.path.isfile(out_zip):
+        sys.exit(f"Missing target zip for --update-zip: {out_zip}")
+    parts = [p.strip() for p in parts_csv.split(",") if p.strip()] if parts_csv else ["my_product", "system_ext"]
+    updated_meta = {}
+    stage_dir = tempfile.mkdtemp(prefix="port_updzip_")
+    try:
+        for pname in parts:
+            img_path = os.path.join(imgs_dir, f"{pname}.img")
+            if not os.path.isfile(img_path):
+                sys.exit(f"Missing image: {img_path}")
+            zst_path = os.path.join(stage_dir, f"{pname}.img.zst")
+            zstd_compress(img_path, zst_path)
+            updated_meta[pname] = (os.path.getsize(img_path), sha256_file(img_path), zst_path)
+        with zipfile.ZipFile(out_zip, "r") as zin:
+            lines = zin.read("images.list").decode("utf-8").splitlines()
+        new_lines = []
+        seen = set()
+        for line in lines:
+            cols = line.strip().split()
+            if cols and cols[0] in updated_meta:
+                pname = cols[0]
+                sz, sha, _ = updated_meta[pname]
+                new_lines.append(f"{pname} {sz} {sha}")
+                seen.add(pname)
+            elif line.strip():
+                new_lines.append(line)
+        for pname in parts:
+            if pname not in seen:
+                sz, sha, _ = updated_meta[pname]
+                new_lines.append(f"{pname} {sz} {sha}")
+        tmp_zip = out_zip + ".tmp"
+        with zipfile.ZipFile(out_zip, "r") as zin, zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_STORED) as zout:
+            for item in zin.infolist():
+                matched = next((p for p in updated_meta if item.filename == f"images/{p}.img.zst"), None)
+                if matched:
+                    zout.write(updated_meta[matched][2], item.filename)
+                elif item.filename == "images.list":
+                    zout.writestr("images.list", ("\n".join(new_lines) + "\n").encode("utf-8"))
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+        os.replace(tmp_zip, out_zip)
+        print(f"Flashable ZIP updated: {out_zip} ({os.path.getsize(out_zip):,} bytes)")
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+EOF_FLASH_ZIP
 }

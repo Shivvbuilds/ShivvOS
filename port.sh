@@ -21,41 +21,85 @@ PORT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 export PORT_PROJECT_ROOT="${PORT_ROOT}"
 
 usage() {
-    printf '%s\n' 'Usage: ./port.sh [--clean] <baserom> <portrom> [portrom2] [portparts]' >&2
+    cat >&2 << 'EOF_USAGE'
+Usage:
+  ./port.sh [--clean] [--pack-only] [--system-only] <baserom> <portrom> [portrom2] [portparts]
+  ./port.sh --repack [--copy-out] [--copy-out-dir <dir>] [partitions...|debloat]
+  ./port.sh --flashable-zip --base-zip <zip> --out-zip <zip> [--imgs-dir <dir>] [--parts <p1,p2,...>] [--rom-title <text>] [--rom-build <text>]
+  ./port.sh --update-zip <zip> [--imgs-dir <dir>] [--parts <p1,p2,...>] [partitions...]
+EOF_USAGE
 }
 
 FORCE_CLEAN=0
 ONLY_SYSTEM=0
 PACK_ONLY=0
+ACTION_MODE="port"
+REPACK_COPY_OUT=""
+FLASH_BASE_ZIP=""
+FLASH_IMGS_DIR="build/portrom/images"
+FLASH_OUT_ZIP=""
+FLASH_PARTS=""
+FLASH_ROM_TITLE=""
+FLASH_ROM_BUILD=""
 _port_args=()
-for _port_arg in "$@"; do
-    case "${_port_arg}" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --clean) FORCE_CLEAN=1 ;;
         --system-only) ONLY_SYSTEM=1 ;;
         --pack-only) PACK_ONLY=1 ;;
+        --repack) ACTION_MODE="repack" ;;
+        --copy-out) REPACK_COPY_OUT="AUTO" ;;
+        --copy-out-dir)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            REPACK_COPY_OUT="$2"; shift ;;
+        --flashable-zip) ACTION_MODE="flashable_zip" ;;
+        --update-zip)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            ACTION_MODE="update_zip"; FLASH_OUT_ZIP="$2"; shift ;;
+        --base-zip)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_BASE_ZIP="$2"; shift ;;
+        --imgs-dir)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_IMGS_DIR="$2"; shift ;;
+        --out-zip)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_OUT_ZIP="$2"; shift ;;
+        --parts)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_PARTS="$2"; shift ;;
+        --rom-title)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_ROM_TITLE="$2"; shift ;;
+        --rom-build)
+            [[ $# -ge 2 ]] || { usage; exit 2; }
+            FLASH_ROM_BUILD="$2"; shift ;;
         -h|--help) usage; exit 0 ;;
-        --*) usage; printf 'Unknown option: %s\n' "${_port_arg}" >&2; exit 2 ;;
-        *) _port_args+=("${_port_arg}") ;;
+        --*) usage; printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+        *) _port_args+=("$1") ;;
     esac
+    shift
 done
 set -- "${_port_args[@]}"
-if [[ $# -lt 2 || $# -gt 4 ]]; then
-    usage
-    exit 2
-fi
+if [[ "${ACTION_MODE}" == "port" ]]; then
+    if [[ $# -lt 2 || $# -gt 4 ]]; then
+        usage
+        exit 2
+    fi
 
-# Normalize local ROM paths before changing directory; URL arguments remain
-# untouched and are downloaded into the repository root below.
-_port_normalized=("$@")
-for _port_idx in 0 1 2; do
-    [[ ${_port_idx} -lt ${#_port_normalized[@]} ]] || break
-    _port_value="${_port_normalized[${_port_idx}]}"
-    case "${_port_value}" in
-        http://*|https://*|/*) ;;
-        *) _port_normalized[${_port_idx}]="${PORT_CALLER_CWD}/${_port_value}" ;;
-    esac
-done
-set -- "${_port_normalized[@]}"
+    # Normalize local ROM paths before changing directory; URL arguments remain
+    # untouched and are downloaded into the repository root below.
+    _port_normalized=("$@")
+    for _port_idx in 0 1 2; do
+        [[ ${_port_idx} -lt ${#_port_normalized[@]} ]] || break
+        _port_value="${_port_normalized[${_port_idx}]}"
+        case "${_port_value}" in
+            http://*|https://*|/*) ;;
+            *) _port_normalized[${_port_idx}]="${PORT_CALLER_CWD}/${_port_value}" ;;
+        esac
+    done
+    set -- "${_port_normalized[@]}"
+fi
 
 cd "${PORT_ROOT}" || exit 1
 mkdir -p "${PORT_ROOT}/build"
@@ -138,6 +182,29 @@ if [[ "${enable_ksu}" != true && "${enable_ksu}" != false ]]; then
     exit 2
 fi
 
+_port_resolve_caller_path() {
+    local val="$1"
+    [[ -n "${val}" && "${val}" != /* ]] && printf '%s/%s\n' "${PORT_CALLER_CWD}" "${val}" || printf '%s\n' "${val}"
+}
+
+if [[ "${ACTION_MODE}" == "repack" ]]; then
+    [[ -n "${REPACK_COPY_OUT}" && "${REPACK_COPY_OUT}" != "AUTO" ]] && REPACK_COPY_OUT="$(_port_resolve_caller_path "${REPACK_COPY_OUT}")"
+    _port::run_repack_mode "${pack_type}" "${REPACK_COPY_OUT}" "$@"
+    exit $?
+elif [[ "${ACTION_MODE}" == "flashable_zip" ]]; then
+    FLASH_BASE_ZIP="$(_port_resolve_caller_path "${FLASH_BASE_ZIP}")"
+    FLASH_IMGS_DIR="$(_port_resolve_caller_path "${FLASH_IMGS_DIR}")"
+    FLASH_OUT_ZIP="$(_port_resolve_caller_path "${FLASH_OUT_ZIP}")"
+    _port::run_flashable_zip_mode "build" "${FLASH_BASE_ZIP}" "${FLASH_IMGS_DIR}" "${FLASH_OUT_ZIP}" "${FLASH_PARTS}" "${FLASH_ROM_TITLE}" "${FLASH_ROM_BUILD}"
+    exit $?
+elif [[ "${ACTION_MODE}" == "update_zip" ]]; then
+    FLASH_IMGS_DIR="$(_port_resolve_caller_path "${FLASH_IMGS_DIR}")"
+    FLASH_OUT_ZIP="$(_port_resolve_caller_path "${FLASH_OUT_ZIP}")"
+    [[ -z "${FLASH_PARTS}" && $# -gt 0 ]] && FLASH_PARTS="$(IFS=','; echo "$*")"
+    _port::run_flashable_zip_mode "update" "" "${FLASH_IMGS_DIR}" "${FLASH_OUT_ZIP}" "${FLASH_PARTS}" "" ""
+    exit $?
+fi
+
 # 底包和移植包为外部参数传入
 baserom="${1:-}"
 portrom="${2:-}"
@@ -171,6 +238,8 @@ port_resolve_input() {
         PORT_RESOLVED_INPUT="${downloaded_path}"
     elif [[ -f "${value}" ]]; then
         PORT_RESOLVED_INPUT="${value}"
+    elif [[ -d "${value}" ]]; then
+        PORT_RESOLVED_INPUT="$(cd "${value}" && pwd -P)"
     else
         error "${label}参数错误" "${label}: Invalid parameter"
         return 1
@@ -189,7 +258,11 @@ fi
 
 # Fingerprints are used for safe extraction-cache reuse and are deliberately
 # computed after any URL download has completed.
-baserom_hash="$(port_rom_fingerprint "${baserom}")" || {
+if [[ -d "${baserom}" ]]; then
+    baserom_hash="$(ls -ln -- "${baserom}"/*.img 2>/dev/null | sha256sum | cut -d' ' -f1)"
+else
+    baserom_hash="$(port_rom_fingerprint "${baserom}")"
+fi || {
     error "无法计算底包 SHA-256" "Unable to fingerprint BASEROM"
     exit 1
 }
@@ -214,7 +287,9 @@ fi
 blue "正在检测ROM底包" "Validating BASEROM.."
 
 # 检测底包类型
-if unzip -l "${baserom}" | grep -q "payload.bin"; then
+if [[ -d "${baserom}" && -s "${baserom}/system.img" ]]; then
+    baserom_type="img_dir"
+elif unzip -l "${baserom}" | grep -q "payload.bin"; then
     baserom_type="payload"
     oplus_hex_nv_id=$(unzip -p "${baserom}" META-INF/com/android/metadata 2>/dev/null | grep "oplus_hex_nv_id=" | cut -d= -f2)
 elif unzip -l "${baserom}" | grep -Eq "br$"; then
@@ -339,6 +414,11 @@ fi
 # ===== 提取底包 =====
 if [[ "${baserom_cache_hit}" == true ]]; then
     :
+elif [[ "${baserom_type}" == 'img_dir' ]]; then
+    blue "使用本地底包镜像目录: ${baserom}" "Using local BASEROM image directory: ${baserom}"
+    cp -f -- "${baserom}"/*.img build/baserom/images/ || exit 1
+    baserom_cache_hit=true
+    green "底包镜像复制完毕" "BASEROM images copied."
 elif [[ ${baserom_type} == 'payload' ]]; then
     blue "正在提取底包 [payload.bin]" "Extracting files from BASEROM [payload.bin]"   
     payload-extract extract -o build/baserom/images/ -p vendor,my_product,system,odm,system_ext,product,my_manifest,my_stock "${baserom}" || {
@@ -607,6 +687,16 @@ if [[ -n ${version_name} ]] && [[ -n ${version_name2} ]];then
     app_patch_folder=${version_name2}
 elif [[ -n ${version_name} ]];then
     app_patch_folder=${version_name}
+fi
+
+if [[ -n "${app_patch_folder:-}" ]]; then
+    patch_stamp=$(cat port.sh functions.sh bin/*.py 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [[ -d "build/${app_patch_folder}/patched" && "$(cat "build/${app_patch_folder}/patched/.port_stamp" 2>/dev/null)" != "${patch_stamp}" ]]; then
+        yellow "脚本或补丁工具已更新，清理旧的 APK 缓存: build/${app_patch_folder}/patched"             "Patch scripts changed since cache was built; discarding stale cached APKs"
+        rm -rf "build/${app_patch_folder}/patched"
+    fi
+    mkdir -p "build/${app_patch_folder}/patched"
+    printf '%s\n' "${patch_stamp}" > "build/${app_patch_folder}/patched/.port_stamp"
 fi
 
 for part in system product system_ext my_product my_manifest; do
@@ -937,6 +1027,8 @@ if [[ ! -f build/portrom/images/system/system/bin/app_process32 ]]; then
             rm -rf "${work_dir}/build/portrom/images/system/system/framework/arm"
             blue "已删除冲突的 32 位 framework: arm" "Removed conflicting 32-bit framework: arm"
         fi
+
+        pin_system_32bit_contexts
 
     elif [[ -d "${work_dir}/devices/32-libs" ]]; then
         cp -a "${work_dir}/devices/32-libs/." "${work_dir}/build/portrom/images/" || exit 1
@@ -2099,9 +2191,8 @@ if [[ -n "${targetAICallAssistant}" ]]; then
         find tmp/HeyTapSpeechAssist -type f -name '*.smali' -exec \
             sed -i 's/sget-object \([vp][0-9]\+\), Landroid\/os\/Build;->MODEL:Ljava\/lang\/String;/const-string \1, "PLG110"/g' {} +
         mkdir -p "build/${app_patch_folder}/patched"
-        apk_build tmp/HeyTapSpeechAssist \
-            "build/${app_patch_folder}/patched/HeyTapSpeechAssist.apk" \
-            --artifact HeyTapSpeechAssist.apk ${extra_args:-} || exit 1
+        apk_rebuild_keep_res "tmp/$(basename "${targetAICallAssistant}").bak" tmp/HeyTapSpeechAssist \
+            "build/${app_patch_folder}/patched/HeyTapSpeechAssist.apk" HeyTapSpeechAssist.apk || exit 1
         cp -p -- "build/${app_patch_folder}/patched/HeyTapSpeechAssist.apk" \
             "${targetAICallAssistant}" || exit 1
     fi
@@ -2139,8 +2230,8 @@ if false && [[ $ota_patched == "false" ]];then
         apk_decode "${targetOTA}" tmp/OTA --artifact OTA.apk ${extra_args:-} || exit 1
         python3 bin/patchmethod_v2.py -d tmp/OTA -k ro.boot.vbmeta.device_state locked -return false || exit 1
         mkdir -p "build/${app_patch_folder}/patched"
-        apk_build tmp/OTA "build/${app_patch_folder}/patched/OTA.apk" \
-            --artifact OTA.apk ${extra_args:-} || exit 1
+        apk_rebuild_keep_res "tmp/$(basename "${targetOTA}").bak" tmp/OTA \
+            "build/${app_patch_folder}/patched/OTA.apk" OTA.apk || exit 1
         cp -p -- "build/${app_patch_folder}/patched/OTA.apk" "${targetOTA}" || exit 1
     fi
 fi
@@ -2159,7 +2250,7 @@ fi
     if [[ -z "${targetAIUnit}" ]]; then
         yellow "未找到 AIUnit.apk，跳过高端 AI 功能补丁" "AIUnit.apk not found; skipping AI feature patch"
     elif [[ -f build/${app_patch_folder}/patched/AIUnit.apk ]]; then
-            blue "复制已经处理过的OTA.apk"
+            blue "复制已经处理过的AIUnit.apk"
             cp -p -- build/${app_patch_folder}/patched/AIUnit.apk "${targetAIUnit}" || exit 1
         
     elif [[ -f "${targetAIUnit}" ]]; then
@@ -2202,12 +2293,12 @@ fi
     ' "${unit_config_list}" > "${unit_config_list}.bak" && mv -f -- "${unit_config_list}.bak" "${unit_config_list}" || exit 1
         fi
         mkdir -p "build/${app_patch_folder}/patched"
-        apk_build tmp/AIUnit "build/${app_patch_folder}/patched/AIUnit.apk" \
-            --artifact AIUnit.apk ${extra_args:-} || exit 1
+        apk_rebuild_keep_res "tmp/$(basename "${targetAIUnit}").bak" tmp/AIUnit \
+            "build/${app_patch_folder}/patched/AIUnit.apk" AIUnit.apk assets/unit_config_list.json || exit 1
         cp -p -- "build/${app_patch_folder}/patched/AIUnit.apk" "${targetAIUnit}" || exit 1
     fi
 
-if [[ $port_android_version == 16 || $port_android_version == 17 ]] && [[ $base_android_version -lt 15 ]] ;then
+if [[ $port_android_version == 16 || $port_android_version == 17 ]] && [[ ${base_product_first_api_level:-0} -lt 34 || $base_android_version -lt 15 ]] ;then
     # workaround fix AI Eraser
     if [[ -f build/portrom/images/odm/lib64/libaiboost.so ]]; then
         mkdir -p build/portrom/images/my_product/lib64/
@@ -2242,9 +2333,50 @@ if [[ ${base_product_first_api_level:-0} -lt 34 || $base_android_version -lt 15 
         cp -p -- "${targetGallery}" "tmp/$(basename "${targetGallery}").bak" || exit 1
         apk_decode "${targetGallery}" tmp/Gallery --artifact OppoGallery2.apk ${extra_args:-} || exit 1
         python3 bin/patchmethod_v2.py -d tmp/Gallery -k 'const-string.*"ro.product.first_api_level"' -hook '     const/16 reg, 0x22' || exit 1
+        python3 - tmp/Gallery << 'EOF_GAL_AIEDITOR' || exit 1
+import os, re, sys
+gallery_dir = sys.argv[1]
+oss_path = os.path.join(gallery_dir, "smali", "classes2", "com", "oplus", "gallery", "framework", "abilities", "config", "storage", "OtherSystemStorage.smali")
+if not os.path.isfile(oss_path):
+    print("[!] OtherSystemStorage.smali not found, skipping extra AI Editor stubs")
+    sys.exit(0)
+with open(oss_path, "r", encoding="utf-8") as f:
+    content = f.read()
+for method in ["Z1", "U1", "a2"]:
+    pattern = rf'(\.method public final {method}\(\)Z\n)(.*?)(\.end method)'
+    m = re.search(pattern, content, re.DOTALL)
+    if m:
+        stub = "    .locals 1\n\n    const/4 v0, 0x1\n\n    return v0\n"
+        content = content[:m.start(2)] + stub + content[m.end(2):]
+        print(f"[+] Patched OtherSystemStorage->{method}()Z -> true")
+for field_name, label in [
+    ("d2", "feature_is_support_image_quality_enhance"),
+    ("t2", "feature_is_support_ai_deblur"),
+    ("l2", "feature_is_support_ai_dereflection"),
+    ("n2", "feature_is_support_ai_lighting"),
+]:
+    flex_pat = (
+        rf'    iget-object p0, p0, Lcom/oplus/gallery/framework/abilities/config/storage/OtherSystemStorage;->{field_name}:Lkotlin/Lazy;\s+'
+        r'(?:\.line \d+\s+)?'
+        r'invoke-interface \{p0\}, Lkotlin/Lazy;->getValue\(\)Ljava/lang/Object;\s+'
+        r'move-result-object p0\s+'
+        r'(?:\.line \d+\s+)?'
+        r'check-cast p0, Ljava/lang/Boolean;\s+'
+        r'(?:\.line \d+\s+)?'
+        r'invoke-virtual \{p0\}, Ljava/lang/Object;->getClass\(\)Ljava/lang/Class;\s+'
+        r'return-object p0'
+    )
+    m = re.search(flex_pat, content)
+    if m:
+        replacement = "    sget-object p0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;\n\n    return-object p0"
+        content = content[:m.start()] + replacement + content[m.end():]
+        print(f"[+] Patched OtherSystemStorage {label} ({field_name}) -> Boolean.TRUE")
+with open(oss_path, "w", encoding="utf-8") as f:
+    f.write(content)
+EOF_GAL_AIEDITOR
         mkdir -p "build/${app_patch_folder}/patched"
-        apk_build tmp/Gallery "build/${app_patch_folder}/patched/OppoGallery2.apk" \
-            --artifact OppoGallery2.apk ${extra_args:-} || exit 1
+        apk_rebuild_keep_res "tmp/$(basename "${targetGallery}").bak" tmp/Gallery \
+            "build/${app_patch_folder}/patched/OppoGallery2.apk" OppoGallery2.apk || exit 1
         cp -p -- "build/${app_patch_folder}/patched/OppoGallery2.apk" "${targetGallery}" || exit 1
     fi
 fi
@@ -2264,8 +2396,8 @@ if [[ ${base_device_family} == "OPSM8250" ]] || [[ ${base_device_family} == "OPS
         if [[ -n "${battery_apk_method}" ]]; then
             python3 bin/patchmethod_v2.py -d tmp/Battery/ -k getUIsohValue -m devices/common/patch_battery_soh.txt || exit 1
             mkdir -p "build/${app_patch_folder}/patched"
-            apk_build tmp/Battery "build/${app_patch_folder}/patched/Battery.apk" \
-                --artifact Battery.apk ${extra_args:-} || exit 1
+            apk_rebuild_keep_res "tmp/$(basename "${targetBattery}").bak" tmp/Battery \
+                "build/${app_patch_folder}/patched/Battery.apk" Battery.apk || exit 1
             cp -p -- "build/${app_patch_folder}/patched/Battery.apk" "${targetBattery}" || exit 1
         else
             yellow "Battery.apk 未包含 getUIsohValue，跳过应用层 SOH patch" \
@@ -2326,7 +2458,7 @@ if [[ -f $targetOplusLauncher ]] && [[ $base_product_first_api_level -gt 34 ]];t
     if [[ -n "${targetSmali}" ]]; then
         python3 bin/patchmethod_v2.py "${targetSmali}" getFirstApiLevel ".locals 1\n\tconst/16 v0, 0x22\n\treturn v0" || exit 1
     fi
-    apk_build tmp/OplusLauncher "${targetOplusLauncher}" --artifact OplusLauncher.apk ${extra_args:-} || exit 1
+    apk_rebuild_keep_res "tmp/$(basename "${targetOplusLauncher}").bak" tmp/OplusLauncher "${targetOplusLauncher}" OplusLauncher.apk || exit 1
 fi
 
 targetSystemUI=$(find build/portrom/images/ -type f -name "SystemUI.apk" -print -quit)
@@ -2650,7 +2782,7 @@ if [[ -f $targetAOD ]] && [[ $base_product_first_api_level -le 35 ]] ;then
     if [[ -n "${targetSettingsSmali}" ]]; then
         python3 bin/patchmethod_v2.py "${targetSettingsSmali}" getKeyAodAllDaySupportSettings -return true || exit 1
     fi
-    apk_build tmp/Aod "${targetAOD}" --artifact Aod.apk ${extra_args:-} || exit 1
+    apk_rebuild_keep_res "tmp/$(basename "${targetAOD}").bak" tmp/Aod "${targetAOD}" Aod.apk || exit 1
 fi
 
 # Wallpapers: left unpatched (no API level or dex patching)
@@ -3444,6 +3576,65 @@ EOF_SELINUX_EXTRA
     fi
 done
 
+for cil_file in build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy.cil build/portrom/images/system_ext/etc/selinux/system_ext_sepolicy_debug.cil; do
+    if [[ -f "$cil_file" ]] && ! grep -q "ROM-side allowx & logspam cleanup" "$cil_file"; then
+        cat << 'EOF_SELINUX_ROM_LOGSPAM' >> "$cil_file"
+; --- ROM-side allowx & logspam cleanup (secilc verified) ---
+(allowx priv_app_36 proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allowx platform_app_36 proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allowx radio_30_0 proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allow omoji proc_frame_boost_ctrl (file (getattr ioctl map open read write)))
+(allowx omoji proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allow gmscore_app proc_frame_boost_ctrl (file (getattr ioctl map open read write)))
+(allowx gmscore_app proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allow nandswap self (capability (fsetid)))
+(allow platform_app_36 cgroup (dir (search)))
+(allow platform_app_36 cgroup_v2 (dir (search)))
+(allow installd_30_0 proc_devinfo_file (file (getattr open read)))
+(allow gmscore_app opluscustomize_service (service_manager (find)))
+(allow init toolbox_exec (file (execute_no_trans)))
+EOF_SELINUX_ROM_LOGSPAM
+    fi
+    if [[ -f "$cil_file" ]] && ! grep -q "Vendor-compat sys_ext logspam cleanup" "$cil_file"; then
+        cat << 'EOF_SELINUX_SYSEXT_VENDOR_COMPAT' >> "$cil_file"
+; --- Vendor-compat sys_ext logspam cleanup (secilc verified) ---
+(allow system_server_30_0 vendor_hal_perf2_aidl_service (service_manager (find)))
+(allow surfaceflinger_30_0 vendor_hal_perf2_aidl_service (service_manager (find)))
+(allow mediaserver_30_0 vendor_hal_perf2_aidl_service (service_manager (find)))
+(allow vendor_qti_init_shell media_userdir_file (dir (getattr)))
+EOF_SELINUX_SYSEXT_VENDOR_COMPAT
+    fi
+    if [[ -f "$cil_file" ]] && ! grep -q "Runtime AVC & camera FrameBoost cleanup" "$cil_file"; then
+        cat << 'EOF_SELINUX_RUNTIME_CAM_AVC' >> "$cil_file"
+; --- Runtime AVC & camera FrameBoost cleanup (secilc verified) ---
+(allow opluscamera_app proc_frame_boost_ctrl (file (getattr ioctl map open read write)))
+(allowx opluscamera_app proc_frame_boost_ctrl (ioctl file ((range 0xde01 0xde03))))
+(allow mediaserver_30_0 system_app_30_0 (dir (getattr search)))
+(allow priv_app_36 qemu_hw_prop (file (getattr map open read)))
+EOF_SELINUX_RUNTIME_CAM_AVC
+    fi
+done
+
+for cil_file in build/portrom/images/vendor/etc/selinux/vendor_sepolicy.cil build/portrom/images/vendor/etc/selinux/vendor_sepolicy_debug.cil; do
+    if [[ -f "$cil_file" ]] && ! grep -q "Vendor-side allowx & logspam cleanup" "$cil_file"; then
+        cat << 'EOF_SELINUX_VENDOR_LOGSPAM' >> "$cil_file"
+; --- Vendor-side allowx & logspam cleanup (secilc verified) ---
+(allowx system_server_30_0 oplus_scheduler_sched_assist_proc (ioctl file ((range 0x2700 0x27ff))))
+(typeattributeset mlstrustedsubject (vendor_qti_init_shell))
+(allow vendor_init oplus_multimedia_file (dir (search)))
+(allow platform_app_30_0 proc_touchpanel_file (dir (search)))
+(allow vendor_timeservice_app vendor_timeservice_app (anon_inode (create)))
+EOF_SELINUX_VENDOR_LOGSPAM
+    fi
+    if [[ -f "$cil_file" ]] && ! grep -q "Vendor runtime AVC cleanup" "$cil_file"; then
+        cat << 'EOF_SELINUX_VENDOR_RUNTIME_AVC' >> "$cil_file"
+; --- Vendor runtime AVC cleanup (secilc verified) ---
+(allow hal_urcc_default priv_app_36 (dir (getattr search)))
+(allow vendor_qti_init_shell mnt_pass_through_file (dir (getattr search)))
+EOF_SELINUX_VENDOR_RUNTIME_AVC
+    fi
+done
+
 # Shared helper: apply Touch, Input Resampling, IME 60Hz-block & Dolphin-disable props
 _port::apply_touch_dolphin_props() {
     local prop_file="$1"
@@ -3938,6 +4129,12 @@ app_features=(
     "os.personalization.wallpaper.weather.enable^^args=\"boolean:true\""
     "com.oplus.aipaint^^args=\"boolean:true\""
     "com.oplus.aipaint.function_switch^^args=\"boolean:true\""
+    "com.oplus.software.support.mini_capsule^Live Alerts capsule^args=\"boolean:true\""
+    "os.graphic.gallery.photoeditor.eliminate_pen"
+    "os.graphic.gallery.photoeditor.ai_composition"
+    "os.graphic.gallery.photoeditor.auto_correction"
+    "os.graphic.gallery.photoeditor.ailighting"
+    "os.graphic.gallery.supertextv2"
 
 )
 for app_feature in "${app_features[@]}"; do
@@ -4709,18 +4906,25 @@ if "on post-fs\n" not in txt:
     txt = early + txt
 if "resetprop sys.input.resample.latency 0" not in txt:
     txt = txt.rstrip() + "\n    # Ensure input resample latency stays 0\n    exec u:r:init:s0 root root -- /system_ext/xbin/resetprop sys.input.resample.latency 0\n"
+# Remove AOSP neverallow-blocked init binder calls (pm/settings/cmd cannot find Java services from u:r:init:s0)
+blocked_prefixes = (
+    "    exec u:r:init:s0 root root -- /system/bin/settings ",
+    "    exec u:r:init:s0 root root -- /system/bin/pm disable-user ",
+    "    exec u:r:init:s0 root root -- /system/bin/cmd role ",
+)
+txt = "\n".join(line for line in txt.splitlines() if not line.startswith(blocked_prefixes)) + "\n"
 open(p, "w", encoding="utf-8").write(txt)
 EOF_XEU_TOUCH
         fi
 
-        if [[ -f build/portrom/images/config/system_ext_file_contexts ]]; then
-            if ! grep -q "init\.xeu\.ext\.rc" build/portrom/images/config/system_ext_file_contexts; then
-                echo "/system_ext/etc/init/init\.xeu\.ext\.rc  u:object_r:system_file:s0" >> build/portrom/images/config/system_ext_file_contexts
+        for _xeu_fc in build/portrom/images/config/system_ext_file_contexts build/portrom/images/system_ext/etc/selinux/system_ext_file_contexts; do
+            if [[ -f "${_xeu_fc}" ]]; then
+                sed -i 's|u:object_r:xeu_toolbox_exec:s0|u:object_r:toolbox_exec:s0|g' "${_xeu_fc}"
+                grep -q "init\\.xeu\\.ext\\.rc" "${_xeu_fc}" || echo "/system_ext/etc/init/init\\.xeu\\.ext\\.rc  u:object_r:system_file:s0" >> "${_xeu_fc}"
+                grep -q "/system_ext/xbin/resetprop" "${_xeu_fc}" || echo "/system_ext/xbin/resetprop  u:object_r:toolbox_exec:s0" >> "${_xeu_fc}"
+                grep -q "/system_ext/xbin/xeu_toolbox" "${_xeu_fc}" || echo "/system_ext/xbin/xeu_toolbox  u:object_r:toolbox_exec:s0" >> "${_xeu_fc}"
             fi
-            if ! grep -q "resetprop" build/portrom/images/config/system_ext_file_contexts; then
-                echo "/system_ext/xbin/resetprop  u:object_r:toolbox_exec:s0" >> build/portrom/images/config/system_ext_file_contexts
-            fi
-        fi
+        done
     fi
 
     # Remove libdolphin.so completely so neither SurfaceFlinger nor app libgui/libinput can load Dolphin
@@ -4968,50 +5172,8 @@ EOF_DEPLOY_ODM
 fi
 
 # Patch vendor file-contexts used both at runtime and by mkfs.erofs.  The
-# generic contextpatch.py pass later rebuilds the generated config from the
-# extracted tree, so the recursive compatibility rules are re-applied after
-# that pass in the repack loop below as well.
-a17_patch_vendor_context_file() {
-    local a17_contexts_file="$1"
-    local a17_backup_file="$2"
-    local a17_tmp_file="${a17_contexts_file}.a17.$$"
-
-    [[ -f "${a17_contexts_file}" ]] || return 2
-    if [[ ! -e "${a17_backup_file}" ]];then
-        mkdir -p "$(dirname "${a17_backup_file}")" || return 1
-        cp -p "${a17_contexts_file}" "${a17_backup_file}" || return 1
-    fi
-
-    # Keep explicit overlay APK entries compatible with Android 17's
-    # vendor_overlay_file type.  The recursive rule below covers any other
-    # vendor overlay files introduced by the port.
-    if ! awk '
-        BEGIN {
-            count = split("FrameworksResTarget_Vendor SecureElementResTarget_Vendor WifiResMainlineTarget WifiResMainlineTarget_spf WifiResTarget WifiResTarget_spf", names, " ");
-        }
-        {
-            for (i = 1; i <= count; ++i) {
-                if (index($0, "/vendor/overlay/" names[i]) == 1)
-                    sub(/u:object_r:vendor_file:s0[[:space:]]*$/, "u:object_r:vendor_overlay_file:s0");
-            }
-            print;
-        }
-    ' "${a17_contexts_file}" > "${a17_tmp_file}";then
-        rm -f "${a17_tmp_file}"
-        return 1
-    fi
-    mv -f "${a17_tmp_file}" "${a17_contexts_file}" || {
-        rm -f "${a17_tmp_file}"
-        return 1
-    }
-
-    grep -Fq '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' "${a17_contexts_file}" || \
-        printf '%s\n' '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' >> "${a17_contexts_file}" || return 1
-    grep -Eq '^/dev/ion[[:space:]]' "${a17_contexts_file}" || \
-        printf '%s\n' '/dev/ion u:object_r:ion_device:s0' >> "${a17_contexts_file}" || return 1
-    grep -Fq '/vendor/overlay(/.*)? u:object_r:vendor_overlay_file:s0' "${a17_contexts_file}" && \
-        grep -Eq '^/dev/ion[[:space:]]+u:object_r:ion_device:s0$' "${a17_contexts_file}"
-}
+# helper a17_patch_vendor_context_file() lives in functions.sh and is also
+# re-applied inside _port::repack_partition before mkfs.erofs consumes it.
 
 # Android 17 + legacy vendor post-boot compatibility fixes.
 # 1. Restore the 30.0 SELinux compatibility mapping needed by first-stage init
@@ -5339,6 +5501,10 @@ if ! _port::patch_display_panel_sepolicy; then
     error "显示面板 SELinux 修复失败" "Display panel SELinux fix failed"
     exit 1
 fi
+if ! _port::recompile_odm_precompiled_sepolicy; then
+    error "ODM 预编译策略刷新失败" "ODM precompiled SELinux policy refresh failed"
+    exit 1
+fi
 
 #添加erofs文件系统fstab
 # if [ ${pack_type} == "EROFS" ];then
@@ -5406,46 +5572,7 @@ if [[ "${ONLY_SYSTEM}" == "1" || "${ONLY_PARTITIONS}" == "system" ]]; then
 fi
 for pname in ${super_list};do
     if [ -d "build/portrom/images/$pname" ];then
-        thisSize="$(port_tree_size_bytes "build/portrom/images/${pname}")" || exit 1
-        blue 以[$pack_type]文件系统打包[${pname}.img] "Packing [${pname}.img] with [$pack_type] filesystem"
-        fs_config="build/portrom/images/config/${pname}_fs_config"
-        file_contexts="build/portrom/images/config/${pname}_file_contexts"
-        if [[ ! -f "${fs_config}" || ! -f "${file_contexts}" ]]; then
-            error "缺少 ${pname} 打包配置" "Missing ${pname} packing configuration"
-            exit 1
-        fi
-        python3 bin/fspatch.py "build/portrom/images/${pname}" "${fs_config}" || exit 1
-        python3 bin/contextpatch.py "build/portrom/images/${pname}" "${file_contexts}" || exit 1
-        # contextpatch.py rebuilds vendor_file_contexts from the extracted
-        # tree and drops recursive rules that do not correspond to a concrete
-        # file.  Re-apply the Android 17 overlay and /dev/ion rules before
-        # mkfs.erofs consumes the final file-contexts file.
-        if [[ ${port_android_version} == 17 && ${pname} == "vendor" ]];then
-            if ! a17_patch_vendor_context_file \
-                "build/portrom/images/config/vendor_file_contexts" \
-                "build/diagnostics/a17-compat/originals/vendor-file-contexts";then
-                error "重打包前最终 vendor_file_contexts 校验失败" \
-                    "Final vendor_file_contexts validation failed before repack"
-                exit 1
-            fi
-        fi
-        if [[ "${pack_type}" == "EXT" ]]; then
-            if ! _port::pack_partition_ext4 "${pname}" "build/portrom/images/${pname}" \
-                "${fs_config}" "${file_contexts}" "build/portrom/images/${pname}.img" "${thisSize}"; then
-                error "以 [${pack_type}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
-                exit 1
-            fi
-            green "成功以 [ext4] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [ext4] format"
-        else
-            if ! _port::pack_partition_erofs "${pname}" "build/portrom/images/${pname}" \
-                "${fs_config}" "${file_contexts}" "build/portrom/images/${pname}.img"; then
-                error "以 [${pack_type}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
-                exit 1
-            fi
-            green "成功以 [erofs] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [erofs] format"
-        fi
-        unset fsType
-        unset thisSize
+        _port::repack_partition "${pname}" "${pack_type}" "" || exit 1
     fi
 done
 

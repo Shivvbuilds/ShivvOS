@@ -1,3 +1,12 @@
 out/
 tmp/
 build/
+__pycache__/
+*.pyc
+*.bak
+*.bak.*
+*.pre_*_bak
+*.before_*
+*:Zone.Identifier
+devices/common/32bit-compatibility.zip
+devices/common/realme_gesture.zip

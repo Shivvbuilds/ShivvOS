@@ -18,7 +18,7 @@ class SmaliKit:
         self.target_method = args.method
         self.recursive = args.recursive
 
-        # 匹配方法块的正则 (保持修复后的稳健版本)
+        # Regex matching full smali method blocks
         self.method_pattern = re.compile(
             r"(?P<header>^\s*\.method[^\n\r]*?%s[^\n\r]*)"
             r"(?P<body>.*?)"
@@ -51,7 +51,7 @@ class SmaliKit:
             new_body = f"\n    {remake_content}\n"
             is_modified = True
 
-        # 2. -rim (普通字符串替换)
+        # 2. -rim (plain string replacement)
         if self.args.replace_in_method:
             old_str, new_str = self.args.replace_in_method
             if old_str in new_body:
@@ -59,15 +59,15 @@ class SmaliKit:
                 new_body = new_body.replace(old_str, new_str)
                 is_modified = True
 
-        # 3. -reg (新增：正则替换) !!!
-        # 用法：-reg "正则模式" "替换模板"
+        # 3. -reg (regex replacement)
+        # Usage: -reg "<regex>" "<replacement>"
         if self.args.regex_replace:
             pattern_str, repl_str = self.args.regex_replace
-            # 编译正则
+            # Compile regex pattern
             pattern = re.compile(pattern_str)
             if pattern.search(new_body):
                 self.log(f"  -> Applying -reg (Regex Replace)...")
-                # 使用 re.sub 进行替换，支持 \1, \2 等反向引用
+                # Substitute with re.sub supporting \1, \2 backreferences
                 new_body = pattern.sub(repl_str, new_body)
                 is_modified = True
             else:
@@ -161,7 +161,7 @@ def main():
     parser.add_argument('-remake', dest='remake')
     parser.add_argument('-rim', dest='replace_in_method', nargs=2)
 
-    # 新增参数：-reg 正则表达式 替换内容
+    # Extra option: -reg <regex> <replacement>
     parser.add_argument('-reg', dest='regex_replace', nargs=2, metavar=('PATTERN', 'REPLACEMENT'))
 
     parser.add_argument('-dim', dest='delete_in_method')

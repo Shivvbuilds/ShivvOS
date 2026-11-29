@@ -1,27 +1,22 @@
 # Contributing
 
-Thanks for helping improve the ColorOS porting tools. Please check the target branch and device before opening an issue or pull request; behavior can differ across branches and ROM builds.
+Thanks for helping improve this SM8250 ColorOS / OxygenOS porting toolkit. Please check your branch (`COS16/OOS16`), device codename, and ROM builds before opening an issue or pull request.
 
-## Report a problem
+## Report a Problem
 
-Use the [bug report form](https://github.com/toraidl/coloros_port/issues/new?template=bug_report.yml) and include, where applicable:
+Use the [bug report form](https://github.com/Shivvbuilds/ShivvOS/issues/new?template=bug_report.yml) and include:
 
-- Device model and codename
+- SM8250 device model and codename (e.g., Realme GT Neo 3T / `RE54E4L1`, OnePlus 8T / `KB2000`)
 - Branch, base ROM build, and port ROM build
 - Host operating system and architecture
-- The exact step where the problem occurs, with steps to reproduce
-- Relevant sanitized output and what you expected to happen
+- Exact command and step where the failure occurs
+- Sanitized logs and expected vs. actual behavior
 
-Do not attach complete ROM packages, proprietary files, private keys, device serial numbers, access tokens, or personal data. Redact those values from logs before posting.
+Do not attach full ROM packages, proprietary images, private keys, device serial numbers, access tokens, or personal data.
 
-## Open a pull request
+## Open a Pull Request
 
-- Target the branch that matches the affected Android / ROM generation. Check the repository branches if you are unsure.
-- Keep the change focused and explain the user-facing problem it solves.
-- Include the commands or checks you ran and their results. If you could not test on a matching device or ROM build, say so and list what remains unverified.
-- For device-specific changes, include the device codename and exact base and port builds used for verification.
-- Do not add firmware packages, proprietary blobs, credentials, signing keys, or generated build outputs unless the repository maintainers have confirmed that they belong in the change and may be redistributed.
-
-## Review expectations
-
-Changes to porting and flashing scripts can affect device data and bootability. Pull requests should make their target branch, host environment, and device-side verification status clear so maintainers can review the scope and risks.
+- Target the matching branch (`COS16/OOS16` for Android 16/17 SM8250 work).
+- Keep changes focused and well-scoped.
+- List the exact syntax/device checks you ran (`bash -n`, `secilc`, device boot verification) and note anything left untested.
+- Do not commit large binary archives (>50 MB where avoidable, >100 MB blocked by GitHub), credentials, signing keys, or `build/` outputs.

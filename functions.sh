@@ -154,7 +154,7 @@ exists() {
 
 abort() {
     error "--> Missing $1 abort! please run ./setup.sh first"
-    error "--> 命令 $1 缺失!请重新运行setup.sh"
+    error "--> Command $1 missing! Please re-run setup.sh"
     exit 1
 }
 
@@ -187,7 +187,7 @@ patch_smali() {
     [[ -n "${artifact_name}" && -n "${smali_name}" ]] || return 2
     target_file="$(find "${work_dir:-.}/build/portrom/images" -type f -name "${artifact_name}" -print -quit 2>/dev/null)"
     if [[ ! -f "${target_file}" ]]; then
-        error "找不到 ${artifact_name}，请手动检查" "Failed to find ${artifact_name}; check it manually"
+        error "Failed to find ${artifact_name}; check it manually"
         return 1
     fi
     target_name="$(basename "${target_file}")"
@@ -211,7 +211,7 @@ patch_smali() {
     done
     shopt -u nullglob
     target_smali="$(find "${work}" -type f -path "*/${smali_name}" -print -quit 2>/dev/null)"
-    [[ -f "${target_smali}" ]] || { error "未找到 Smali 目标 ${smali_name}" "Smali target ${smali_name} not found"; return 1; }
+    [[ -f "${target_smali}" ]] || { error "Smali target ${smali_name} not found"; return 1; }
     if [[ "${mode}" == regex ]]; then
         sed -i "/${search_pattern}/c\\${replacement_pattern}" "${target_smali}" || return 1
     else
@@ -236,7 +236,7 @@ patch_smali() {
 
 shopt -s expand_aliases
 if [[ "$OSTYPE" == "darwin"* ]]; then
-    yellow "检测到Mac，设置alias" "macOS detected,setting alias"
+    yellow "macOS detected,setting alias"
     alias sed=gsed
     alias tr=gtr
     alias grep=ggrep
@@ -481,7 +481,7 @@ apk_rebuild_keep_res() {
     local zipalign_bin="${work_dir:-.}/otatools/bin/zipalign"
     [[ -x "${zipalign_bin}" ]] || zipalign_bin="$(command -v zipalign 2>/dev/null || true)"
     [[ -n "${zipalign_bin}" ]] || {
-        error "未找到 zipalign" "zipalign not found"
+        error "zipalign not found"
         return 1
     }
 
@@ -524,21 +524,21 @@ extract_partition() {
     part_name=$(basename ${part_img})
     target_dir=$2
     if [[ ! -f ${part_img} ]]; then
-        error "找不到分区镜像 ${part_img}" "Partition image ${part_img} is missing."
+        error "Partition image ${part_img} is missing."
         return 1
     fi
     if [[ $($tools_dir/gettype -i ${part_img} ) == "ext" ]];then
-        blue "[ext] 正在分解${part_name}" "[ext] Extracing ${part_name} "
-        python3 bin/imgextractor/imgextractor.py ${part_img} ${target_dir}  || { error "分解 ${part_name} 失败" "Extracting ${part_name} failed."; exit 1; }
-        green "[ext]分解[${part_name}] 完成" "[ext] ${part_name} extracted."
+        blue "[ext] Extracing ${part_name} "
+        python3 bin/imgextractor/imgextractor.py ${part_img} ${target_dir}  || { error "Extracting ${part_name} failed."; exit 1; }
+        green "[ext] ${part_name} extracted."
         rm -rf ${part_img}
     elif [[ $($tools_dir/gettype -i ${part_img}) == "erofs" ]]; then
-        blue "[erofs] 正在分解${part_name} " "[erofs] Extracing ${part_name} "
-        extract.erofs -x -i ${part_img}  -o $target_dir > /dev/null 2>&1 || { error "分解 ${part_name} 失败" "Extracting ${part_name} failed." ; exit 1; }
-        green "[erofs] 分解[${part_name}] 完成" "[erofs] ${part_name} extracted."
+        blue "[erofs] Extracing ${part_name} "
+        extract.erofs -x -i ${part_img}  -o $target_dir > /dev/null 2>&1 || { error "Extracting ${part_name} failed."; exit 1; }
+        green "[erofs] ${part_name} extracted."
         rm -rf ${part_img}
     else
-        error "无法识别img文件类型，请检查" "Unable to handle img, exit."
+        error "Unable to handle img, exit."
         exit 1
     fi
 }
@@ -546,10 +546,10 @@ extract_partition() {
 disable_avb_verify() {
     fstab=$(find $1 -name "fstab*")
     if [[ $fstab == "" ]];then
-        error "未找到 fstab 文件！" "No fstab found!"
+        error "No fstab found!"
         sleep 5
     else
-        blue "禁用 AVB 验证中..." "Disabling AVB verfication...."
+        blue "Disabling AVB verfication...."
         for file in $fstab; do
             sed -i 's/,avb.*system//g' $file
             sed -i 's/,avb,/,/g' $file
@@ -559,7 +559,7 @@ disable_avb_verify() {
                 sed -i "/erofs/d" $file
             fi
         done
-        blue "AVB 验证禁用完成" "AVB verification disabled successfully"
+        blue "AVB verification disabled successfully"
     fi
 }
 spoof_bootimg() {
@@ -582,23 +582,23 @@ patch_kernel() {
     bootimg_name=$3
     echo ">> patch_kernel() started ..."
     local tmp_dir="${work_dir}/tmp/patch"
-    mkdir -p "${tmp_dir}" || { error "无法创建临时目录 ${tmp_dir}"; exit 1; }
-    cd "${tmp_dir}" || { error "无法进入 ${tmp_dir}"; exit 1; }
+    mkdir -p "${tmp_dir}" || { error "Unable to create temporary directory ${tmp_dir}"; exit 1; }
+    cd "${tmp_dir}" || { error "Unable to enter ${tmp_dir}"; exit 1; }
 
     #############################
     ### 1. Patch boot.img ###
-    blue "查找 boot.img" "Looking under ${work_dir}/build/baserom/"
+    blue "Looking under ${work_dir}/build/baserom/"
     local bootimg
     bootimg=$(find "${work_dir}/build/baserom/" -name boot.img | head -n 1)
     if [[ -z "$bootimg" ]]; then
-        error "未找到 boot.img"
+        error "boot.img not found"
         exit 1
     fi
     cp "$bootimg" boot.img
 
-    blue "解包 boot.img" "调用 magiskboot unpack"
+    blue "Unpacking boot.img via magiskboot"
     if ! magiskboot unpack -h boot.img > /dev/null 2>&1; then
-        error "解包 boot.img 失败"
+        error "Failed to unpack boot.img"
         exit 1
     fi
 
@@ -614,7 +614,7 @@ patch_kernel() {
         fi
         mkdir -p ramdisk
         chmod 755 ramdisk
-        cd ramdisk || { error "无法进入 ramdisk 目录"; exit 1; }
+        cd ramdisk || { error "Unable to enter ramdisk directory"; exit 1; }
         EXTRACT_UNSAFE_SYMLINKS=1 cpio -d -F ../ramdisk.cpio -i > /dev/null 2>&1
         cd .. || return 1
     fi
@@ -623,12 +623,12 @@ patch_kernel() {
     disable_avb_verify "${tmp_dir}/"
 
     # Replace the kernel image.
-    blue "替换 kernel" "复制新内核文件到临时目录"
+    blue "Replacing kernel in temporary directory"
     cp -f "$kernel_file" "${tmp_dir}/kernel"
 
     # Replace the dtb when one was unpacked (Android 10 and earlier).
     if [[ -f dtb ]] && [[ -n $dtb_file ]]; then
-        blue "检测到 dtb 文件" "替换 boot.img 中的 dtb 文件"
+        blue "DTB file detected; replacing DTB in boot.img"
         cp -fv "$dtb_file" "${tmp_dir}/dtb"
     fi
 
@@ -636,9 +636,9 @@ patch_kernel() {
     if [ -d ramdisk ]; then
         for f in fstab.qcom fstab.default fstab.emmc; do
             if [ -f "ramdisk/${f}" ]; then
-                yellow "检测到" "${tmp_dir}/ramdisk/${f} 存在，无需额外处理"
+                yellow "${tmp_dir}/ramdisk/${f} already present; skipping change"
                 if [[ $convert_to_aonly == true ]];then
-                    yellow "修改${f}转为A-only"
+                    yellow "Patching ${f} for A-only layout"
                     sed -i "/,slotselect/d" ramdisk/${f}
                 fi
             fi
@@ -647,7 +647,7 @@ patch_kernel() {
 
     # Repack the ramdisk (when present).
     if [ -d ramdisk ]; then
-        cd ramdisk || { error "无法进入 ramdisk 目录"; exit 1; }
+        cd ramdisk || { error "Unable to enter ramdisk directory"; exit 1; }
         find . | sed 1d | cpio -H newc -R 0:0 -o -F ../ramdisk_new.cpio > /dev/null 2>&1
         cd .. || return 1
         if [ -n "$comp" ]; then
@@ -666,9 +666,9 @@ patch_kernel() {
         cpio) nocompflag="-n" ;;
     esac
 
-    blue "重打包 boot.img" "生成新 boot 镜像"
+    blue "Repacking boot.img"
     if ! magiskboot repack $nocompflag boot.img "${work_dir}/devices/${base_product_device}/${bootimg_name}"; then
-        error "重打包 boot.img 失败"
+        error "Failed to repack boot.img"
         exit 1
     fi
 
@@ -677,13 +677,13 @@ patch_kernel() {
     local vendor_boot
     vendor_boot=$(find "${work_dir}/build/baserom/" -name vendor_boot.img | head -n 1)
     if [ -n "$vendor_boot" ]; then
-        blue "检测到 vendor_boot.img 开始处理 vendor_boot 镜像" "vendor_boot detected, patching..."
+        blue "vendor_boot detected, patching..."
         vendor_boot_tmp=$tmp_dir/vendor_boot_tmp
-        mkdir -p $vendor_boot_tmp || { error "无法创建 vendor_tmp 目录"; exit 1; }
+        mkdir -p $vendor_boot_tmp || { error "Unable to create vendor_tmp directory"; exit 1; }
         cp "$vendor_boot" $vendor_boot_tmp/vendor_boot.img
         cd "$vendor_boot_tmp" || return 1
         if ! magiskboot unpack -h vendor_boot.img > /dev/null 2>&1; then
-            error "解包 vendor_boot.img 失败"
+            error "Failed to unpack vendor_boot.img"
             exit 1
         fi
 
@@ -699,14 +699,14 @@ patch_kernel() {
             fi
             mkdir -p ramdisk
             chmod 755 ramdisk
-            cd ramdisk || { error "无法进入 vendor ramdisk 目录"; exit 1; }
+            cd ramdisk || { error "Unable to enter vendor ramdisk directory"; exit 1; }
             EXTRACT_UNSAFE_SYMLINKS=1 cpio -d -F ../ramdisk.cpio -i > /dev/null 2>&1
             cd .. || return 1
         fi
 
         # Replace the dtb inside vendor_boot (when present).
         if [ -f dtb ]; then
-            blue "替换 dtb 文件" "Replacing dtb"
+            blue "Replacing dtb"
             cp -fv "$dtb_file" "${vendor_boot_tmp}/dtb"
         fi
 
@@ -714,14 +714,14 @@ patch_kernel() {
         if [ -d ramdisk ]; then
             for f in fstab.qcom fstab.default fstab.emmc; do
                 if [ -f "ramdisk/${f}" ]; then
-                    yellow "检测到" "${vendor_boot_tmp}/ramdisk/${f} 存在，无需额外处理"
+                    yellow "${vendor_boot_tmp}/ramdisk/${f} already present; skipping change"
                 fi
             done
         fi
 
         # Repack vendor_boot's ramdisk (when present).
         if [ -d ramdisk ]; then
-            cd ramdisk || { error "无法进入 vendor ramdisk 目录"; exit 1; }
+            cd ramdisk || { error "Unable to enter vendor ramdisk directory"; exit 1; }
             find . | sed 1d | cpio -H newc -R 0:0 -o -F ../ramdisk_new.cpio > /dev/null 2>&1
             cd .. || return 1
             if [ -n "$vcomp" ]; then
@@ -738,21 +738,21 @@ patch_kernel() {
         case $vcomp in
             cpio) v_nocompflag="-n" ;;
         esac
-        blue "重打包 vendor_boot.img" "Repacking vendor_boot.img"
+        blue "Repacking vendor_boot.img"
         if ! magiskboot repack $v_nocompflag vendor_boot.img "${work_dir}/devices/${base_product_device}/vendor_boot.img" > /dev/null 2>&1; then
-            error "重打包 vendor_boot.img 失败"
+            error "Failed to repack vendor_boot.img"
             exit 1
         fi
 
         # (vendor_tmp removal intentionally skipped for resume.)
     else
-        blue "未检测到 vendor_boot.img 仅处理 boot.img"
+        blue "vendor_boot.img not found; processing boot.img only"
     fi
 
     # Clean up the temporary directory.
     cd "${work_dir}" || exit 1
     #rm -rf "${tmp_dir}"
-    blue "patch_kernel() 处理完成" "patching done"
+    blue "patching done"
 }
 
 add_feature() {
@@ -763,12 +763,12 @@ add_feature() {
     found=0
     while IFS= read -r -d '' xml; do
         if grep -nq "$feature" "$xml" ; then
-            blue "功能${feature}已存在，跳过" "Feature $feature already exists, skipping..."
+            blue "Feature $feature already exists, skipping..."
             found=1
         fi
     done < <(find "${work_dir}/build/portrom/images/my_product/etc/" -type f -name "*.xml" -print0)
     if [[ $found == 0 ]] ; then
-        blue "添加功能: $feature" "Adding feature $feature"
+        blue "Adding feature $feature"
         sed -i "/<\/$parent_node>/i\\\t\\<$feature_node name=\"$feature\"\/>" "$file"
     fi
 }
@@ -838,14 +838,14 @@ EOF
 found=0
 for xml in $(find ${work_dir}/build/portrom/images/my_product/etc/ -type f -name "*.xml"); do
 	if grep -n "$feature" "$xml" | grep -vq "<!--"; then
-           blue "功能${feature}已存在，跳过" "Feature $feature already exists, skipping..."
+           blue "Feature $feature already exists, skipping..."
            found=1
            break
     fi
 done
 
     if [[ $found == 0 ]]; then
-        blue "✅ 添加 feature: $feature" "✅ feature: $feature Added."
+        blue "✅ feature: $feature Added."
 
         # Build the attribute string.
         if [[ "$type" == "app_feature" ]]; then
@@ -871,14 +871,14 @@ remove_feature() {
     force=$2  # optional second argument, may be "force"
 
     if [[ "$force" == "force" ]]; then
-        blue "强制删除模式开启：忽略原机检测，直接删除 $feature"
+        blue "Force removal enabled: removing $feature directly"
     else
         # Non-force mode checks the base ROM first.
         for file in $(find ${work_dir}/build/baserom/images/my_product/etc/ -type f -name "*.xml"); do
             if grep -nq "<!--.*$feature.*-->" "$file"; then
-                blue "原机有该feature：$feature，但已被注释，继续删除" "Deleting $feature from $(basename $file) as it is commented out..."
+                blue "Deleting $feature from $(basename $file) as it is commented out..."
             elif grep -nq "$feature" "$file"; then
-                blue "原机有该feature：$feature，跳过删除" "Skip deleting $feature from $(basename $file)..."
+                blue "Skip deleting $feature from $(basename $file)..."
                 return
             fi
         done
@@ -888,7 +888,7 @@ remove_feature() {
     for file in $(find ${work_dir}/build/portrom/images/my_product/etc/ -type f -name "*.xml"); do
         if grep -nq "$feature" "$file"; then
             sed -i "/$feature/d" "$file"
-            blue "已删除 $feature 于 $(basename $file)"
+            blue "Removed $feature from $(basename $file)"
         fi
     done
 }
@@ -905,20 +905,20 @@ add_prop_v2(){
     # Add to bruce_prop only when neither file has the prop; the key-exists
     # check keeps a resumed run from appending duplicate lines.
     if ! grep -q "^${prop}=" "$bruce_prop" && ! grep -q "^${prop}=" "$portrom_prop"; then
-        blue "添加prop: $prop=$value" "Adding prop: $prop=$value"
+        blue "Adding prop: $prop=$value"
         echo "$prop=$value" >> "$bruce_prop"
         return
     fi
 
     # Replace the prop in bruce_prop (when present).
     if grep -q "^${prop}=" "$bruce_prop"; then
-        blue "修改prop（bruce）: $prop=$value" "Editing prop (bruce): $prop=$value"
+        blue "Editing prop (bruce): $prop=$value"
         sed -i "s|^${prop}=.*|${prop}=${value}|" "$bruce_prop"
     fi
 
     # Replace the prop in portrom_prop (when present).
     if grep -q "^${prop}=" "$portrom_prop"; then
-        blue "修改prop（portrom）: $prop=$value" "Editing prop (portrom): $prop=$value"
+        blue "Editing prop (portrom): $prop=$value"
         sed -i "s|^${prop}=.*|${prop}=${value}|" "$portrom_prop"
     fi
 }
@@ -929,7 +929,7 @@ remove_prop_v2() {
     escaped_prop=$(echo "${prop}" | sed 's/\./\\./g')
 
     if [[ -n ${force} ]]; then
-        blue "强制删除prop: ${prop}" "Force remove prop: ${prop}"
+        blue "Force remove prop: ${prop}"
         # Match the full prop name or a prefixed variant (dot, underscore,
         # wildcard suffix). Regex ^ro\.panel\.pad([=_\.].*|$) covers
         # ro.panel.pad= / ro.panel.pad_xxx / ro.panel.pad.xxx.
@@ -938,10 +938,10 @@ remove_prop_v2() {
     else
         # Check whether the base ROM has the prop (full name or prefix).
         if ! grep -q -E "^(${escaped_prop}([=_\.].*)?$)" ${work_dir}/build/baserom/images/my_product/build.prop; then
-            blue "删除prop: ${prop}" "Remove prop: ${prop}"
+            blue "Remove prop: ${prop}"
             sed -i -E "/^(${escaped_prop}([=_\.].*)?$)/s/^/#/" ${work_dir}/build/portrom/images/my_product/etc/bruce/build.prop
         else
-            blue "原机存在该prop：${prop}，保留" "Keep prop (exists in base): ${prop}"
+            blue "Keep prop (exists in base): ${prop}"
         fi
     fi
 }
@@ -998,7 +998,7 @@ add_prop_from_port() {
 
         if ! awk -F'=' -v property="$key" '$1 == property { found = 1; exit } END { exit !found }' "$base_build_prop"; then
             echo "$key=$value" >> "$temp_file"
-            blue "新增: $key=$value" "Added: $key=$value"
+            blue "Added: $key=$value"
         fi
     done < "$old_portrom_prop"
 
@@ -1011,7 +1011,7 @@ add_prop_from_port() {
             # Remove any pre-existing value.
             sed -i "/^${key}=/d" "$temp_file" 2>/dev/null
             echo "$key=$value" >> "$temp_file"
-            blue "强制更新属性: $key=$value" "Force update: $key=$value"
+            blue "Force update: $key=$value"
         fi
     done
 
@@ -1033,17 +1033,17 @@ smali_wrapper() {
 
     for classes_folder in $(find $source_dr -maxdepth 1 -type d -name "classes*");do
         classes=$(basename $classes_folder)
-        ${SMALI_COMMAND} a --api ${port_android_sdk} $source_dr/${classes} -o $source_dr/${classes}.dex || error " Smaling 失败" "Smaling failed"
+        ${SMALI_COMMAND} a --api ${port_android_sdk} $source_dr/${classes} -o $source_dr/${classes}.dex || error "Smaling failed"
     done
 
     pushd $source_dr >/dev/null || exit
     for classes_dex in $(find . -type f -name "*.dex"); do
-        7z a -y -mx0 -tzip $(realpath $source_apk) $classes_dex >/dev/null || error "修改$source_apk" "Failed to modify $source_apk"
+        7z a -y -mx0 -tzip $(realpath $source_apk) $classes_dex >/dev/null || error "Failed to modify $source_apk"
     done
     popd >/dev/null || exit
 
 
-    yellow "修补$source_apk 完成" "Fix $source_apk completed"
+    yellow "Fix $source_apk completed"
 }
 
 baksmali_wrapper() {
@@ -1057,7 +1057,7 @@ baksmali_wrapper() {
     targetfilefullpath=$1
     if [ -f $targetfilefullpath ];then
         targetfilename=$(basename $targetfilefullpath)
-        yellow "正在修改 $targetfilename" "Modifying $targetfilename"
+        yellow "Modifying $targetfilename"
         foldername=${targetfilename%.*}
         rm -rf tmp/$foldername/
         mkdir -p tmp/$foldername/
@@ -1067,7 +1067,7 @@ baksmali_wrapper() {
         for dexfile in tmp/$foldername/*.dex;do
             smalifname=${dexfile%.*}
             smalifname=$(echo $smalifname | cut -d "/" -f 3)
-            ${BAKSMALI_COMMAND} d --api ${port_android_sdk} ${dexfile} -o tmp/$foldername/$smalifname 2>&1 || error " Baksmaling 失败" "Baksmaling failed"
+            ${BAKSMALI_COMMAND} d --api ${port_android_sdk} ${dexfile} -o tmp/$foldername/$smalifname 2>&1 || error "Baksmaling failed"
         done
     fi
 }
@@ -1380,7 +1380,7 @@ ver_gte() {
 }
 
 
-trap 'error "强制中断脚本运行，以免误删重要文件！" "Script interrupted! Exiting to prevent accidental deletion." ; exit 1' SIGINT
+trap 'error "Script interrupted! Exiting safely." ; exit 1' SIGINT
 
 
 certificatechainPatch() {
@@ -1493,16 +1493,16 @@ analyze_kmi_from_boot() {
     PORT_KMI_RESULT=""
 
     if [[ ! -f "$boot_img" ]]; then
-        yellow "boot.img 不存在，跳过 KMI 分析" "boot.img not found, skipping KMI analysis"
+        yellow "boot.img not found, skipping KMI analysis"
         return 1
     fi
 
     if ! tmp_dir=$(mktemp -d -p "${work_dir}/tmp" ksu_kmi_XXXXXX); then
-        yellow "无法创建 KMI 临时目录" "Could not create KMI temporary directory"
+        yellow "Could not create KMI temporary directory"
         return 1
     fi
 
-    blue "分析 KMI 版本..." "Analyzing KMI version..."
+    blue "Analyzing KMI version..."
 
     if ! cp "$boot_img" "${tmp_dir}/boot.img"; then
         rm -rf -- "$tmp_dir"
@@ -1511,14 +1511,14 @@ analyze_kmi_from_boot() {
 
     # Unpack boot image using magiskboot
     if ! (cd "${tmp_dir}" && magiskboot unpack boot.img > /dev/null 2>&1); then
-        yellow "magiskboot 解包失败" "magiskboot unpack failed"
+        yellow "magiskboot unpack failed"
         rm -rf -- "$tmp_dir"
         return 1
     fi
 
     # Check if kernel file exists
     if [[ ! -f "${tmp_dir}/kernel" ]]; then
-        yellow "未找到 kernel 文件" "Kernel file not found after unpack"
+        yellow "Kernel file not found after unpack"
         rm -rf -- "$tmp_dir"
         return 1
     fi
@@ -1565,10 +1565,10 @@ analyze_kmi_from_boot() {
 
     if [[ -n "$kmi_version" ]]; then
         PORT_KMI_RESULT="$kmi_version"
-        green "检测到 KMI 版本: $kmi_version" "Detected KMI version: $kmi_version"
+        green "Detected KMI version: $kmi_version"
         return 0
     else
-        yellow "无法从 kernel 中提取 KMI 版本" "Could not extract KMI version from kernel"
+        yellow "Could not extract KMI version from kernel"
         return 1
     fi
 }
@@ -1583,13 +1583,13 @@ prepare_ksu_assets() {
     local ksu_repo_name="${ksu_repo_name:-KernelSU}"
 
     if [[ -z "$kmi_version" ]]; then
-        error "KMI 版本为空，无法准备 KSU 资源" "KMI version is empty, cannot prepare KSU assets"
+        error "KMI version is empty, cannot prepare KSU assets"
         return 1
     fi
 
     # Check if KMI supports KSU (Android 12+ / GKI 2.0+)
     if ! is_kmi_ksu_supported "$kmi_version"; then
-        yellow "KMI $kmi_version 不支持 KernelSU（需要 Android 12+ GKI 2.0）" "KMI $kmi_version does not support KernelSU (requires Android 12+ GKI 2.0)"
+        yellow "KMI $kmi_version does not support KernelSU (requires Android 12+ GKI 2.0)"
         return 1
     fi
 
@@ -1602,11 +1602,11 @@ prepare_ksu_assets() {
 
     # Check if assets already exist
     if [[ -f "$target_ko" && -f "$target_init" ]]; then
-        green "KSU 资源已存在，跳过下载" "KSU assets already exist, skipping download"
+        green "KSU assets already exist, skipping download"
         return 0
     fi
 
-    blue "下载 KernelSU 资源..." "Downloading KernelSU assets..."
+    blue "Downloading KernelSU assets..."
 
     local api_url="https://api.github.com/repos/${ksu_repo_owner}/${ksu_repo_name}/releases/latest"
     local temp_json
@@ -1614,7 +1614,7 @@ prepare_ksu_assets() {
 
     # Download release info
     if ! curl -sL --connect-timeout 15 --max-time 60 "$api_url" -o "$temp_json" 2>/dev/null; then
-        error "下载 KSU 发布信息失败" "Failed to download KSU release info"
+        error "Failed to download KSU release info"
         rm -f "$temp_json"
         return 1
     fi
@@ -1627,15 +1627,15 @@ prepare_ksu_assets() {
         local init_url
         init_url=$(grep -o '"browser_download_url": "[^"]*ksuinit"' "$temp_json" | sed 's/.*"browser_download_url": "\([^"]*\)".*/\1/' | head -n1)
         if [[ -n "$init_url" ]]; then
-            blue "下载 ksuinit..." "Downloading ksuinit..."
+            blue "Downloading ksuinit..."
             if curl -sL --connect-timeout 30 --max-time 120 "$init_url" -o "$target_init" 2>/dev/null; then
                 chmod 755 "$target_init"
-                green "ksuinit 下载成功" "ksuinit downloaded successfully"
+                green "ksuinit downloaded successfully"
             else
-                yellow "ksuinit 下载失败" "Failed to download ksuinit"
+                yellow "Failed to download ksuinit"
             fi
         else
-            yellow "未找到 ksuinit 下载链接" "ksuinit download URL not found"
+            yellow "ksuinit download URL not found"
         fi
     fi
 
@@ -1644,14 +1644,14 @@ prepare_ksu_assets() {
         local ko_url
         ko_url=$(grep -o '"browser_download_url": "[^"]*'"${ko_filename}"'"' "$temp_json" | sed 's/.*"browser_download_url": "\([^"]*\)".*/\1/' | head -n1)
         if [[ -n "$ko_url" ]]; then
-            blue "下载 ${ko_filename}..." "Downloading ${ko_filename}..."
+            blue "Downloading ${ko_filename}..."
             if curl -sL --connect-timeout 30 --max-time 120 "$ko_url" -o "$target_ko" 2>/dev/null; then
-                green "${ko_filename} 下载成功" "${ko_filename} downloaded successfully"
+                green "${ko_filename} downloaded successfully"
             else
-                yellow "${ko_filename} 下载失败" "Failed to download ${ko_filename}"
+                yellow "Failed to download ${ko_filename}"
             fi
         else
-            yellow "未找到 ${ko_filename} 下载链接" "${ko_filename} download URL not found"
+            yellow "${ko_filename} download URL not found"
         fi
     fi
 
@@ -1659,10 +1659,10 @@ prepare_ksu_assets() {
 
     # Verify both files exist
     if [[ -f "$target_ko" && -f "$target_init" ]]; then
-        green "KSU 资源准备完成" "KSU assets prepared successfully"
+        green "KSU assets prepared successfully"
         return 0
     else
-        error "KSU 资源准备失败" "Failed to prepare KSU assets"
+        error "Failed to prepare KSU assets"
         return 1
     fi
 }
@@ -1676,13 +1676,13 @@ apply_ksu_patch() {
     tmp_dir=$(mktemp -d -p "${work_dir}/tmp" ksu_patch_XXXXXX)
 
     if [[ ! -f "$target_img" ]]; then
-        error "目标镜像不存在: $target_img" "Target image not found: $target_img"
+        error "Target image not found: $target_img"
         rm -rf "$tmp_dir"
         return 1
     fi
 
     if [[ -z "$kmi_version" ]]; then
-        error "KMI 版本为空" "KMI version is empty"
+        error "KMI version is empty"
         rm -rf "$tmp_dir"
         return 1
     fi
@@ -1694,14 +1694,14 @@ apply_ksu_patch() {
     local init_file="${assets_dir}/${init_filename}"
 
     if [[ ! -f "$ko_file" || ! -f "$init_file" ]]; then
-        error "KSU 资源文件缺失" "KSU asset files missing"
+        error "KSU asset files missing"
         rm -rf "$tmp_dir"
         return 1
     fi
 
     local img_name
     img_name=$(basename "$target_img")
-    blue "正在为 ${img_name} 应用 KernelSU 补丁..." "Applying KernelSU patch to ${img_name}..."
+    blue "Applying KernelSU patch to ${img_name}..."
 
     # Copy target image to temp directory
     cp "$target_img" "${tmp_dir}/boot.img"
@@ -1709,7 +1709,7 @@ apply_ksu_patch() {
 
     # Step 1: Unpack boot image
     if ! magiskboot unpack boot.img > /dev/null 2>&1; then
-        error "magiskboot 解包失败" "magiskboot unpack failed"
+        error "magiskboot unpack failed"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1717,7 +1717,7 @@ apply_ksu_patch() {
 
     # Step 2: Check if ramdisk.cpio exists
     if [[ ! -f "ramdisk.cpio" ]]; then
-        error "未找到 ramdisk.cpio" "ramdisk.cpio not found"
+        error "ramdisk.cpio not found"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1725,13 +1725,13 @@ apply_ksu_patch() {
 
     # Step 3: Move init to init.real
     if ! magiskboot cpio ramdisk.cpio "mv init init.real" > /dev/null 2>&1; then
-        yellow "移动 init 失败，可能不存在" "Moving init failed, may not exist"
+        yellow "Moving init failed, may not exist"
     fi
 
     # Step 4: Copy ksuinit as init and add to ramdisk
     cp "$init_file" "${tmp_dir}/init"
     if ! magiskboot cpio ramdisk.cpio "add 0755 init init" > /dev/null 2>&1; then
-        error "添加 init 到 ramdisk 失败" "Failed to add init to ramdisk"
+        error "Failed to add init to ramdisk"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1740,7 +1740,7 @@ apply_ksu_patch() {
     # Step 5: Copy kernel module and add to ramdisk
     cp "$ko_file" "${tmp_dir}/kernelsu.ko"
     if ! magiskboot cpio ramdisk.cpio "add 0755 kernelsu.ko kernelsu.ko" > /dev/null 2>&1; then
-        error "添加 kernelsu.ko 到 ramdisk 失败" "Failed to add kernelsu.ko to ramdisk"
+        error "Failed to add kernelsu.ko to ramdisk"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1748,7 +1748,7 @@ apply_ksu_patch() {
 
     # Step 6: Repack boot image
     if ! magiskboot repack boot.img > /dev/null 2>&1; then
-        error "magiskboot 重打包失败" "magiskboot repack failed"
+        error "magiskboot repack failed"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1757,9 +1757,9 @@ apply_ksu_patch() {
     # Step 7: Move new image to target location
     if [[ -f "${tmp_dir}/new-boot.img" ]]; then
         mv -f "${tmp_dir}/new-boot.img" "$target_img"
-        green "KernelSU 注入成功: ${img_name}" "KernelSU injected successfully: ${img_name}"
+        green "KernelSU injected successfully: ${img_name}"
     else
-        error "重打包后的镜像不存在" "Repacked image not found"
+        error "Repacked image not found"
         cd "$work_dir" || true
         rm -rf "$tmp_dir"
         return 1
@@ -1779,27 +1779,27 @@ patch_vbmeta() {
     local FLAGS_TO_SET=$'\x01'
 
     if [[ ! -f "$vbmeta_img" ]]; then
-        yellow "vbmeta.img 不存在，跳过修补" "vbmeta.img not found, skipping patch"
+        yellow "vbmeta.img not found, skipping patch"
         return 0
     fi
 
-    blue "修补 vbmeta.img (禁用 AVB)..." "Patching vbmeta.img (Disabling AVB)..."
+    blue "Patching vbmeta.img (Disabling AVB)..."
 
     # Check AVB magic header
     local magic
     magic=$(xxd -l 4 -p "$vbmeta_img" 2>/dev/null || od -A n -N 4 -t x1 "$vbmeta_img" 2>/dev/null | tr -d ' \n')
 
     if [[ "$magic" != "41564230" ]]; then  # 41564230 = "AVB0" in hex
-        yellow "无效的 AVB 魔法头，跳过: $vbmeta_img" "Invalid AVB magic header, skipping: $vbmeta_img"
+        yellow "Invalid AVB magic header, skipping: $vbmeta_img"
         return 0
     fi
 
     # Patch at offset 123 to set flag 0x01 (Android 16 base builds compatibility)
     if printf '\x01' | dd of="$vbmeta_img" bs=1 seek=123 count=1 conv=notrunc 2>/dev/null; then
-        green "vbmeta.img 修补成功" "vbmeta.img patched successfully"
+        green "vbmeta.img patched successfully"
         return 0
     else
-        yellow "vbmeta.img 修补失败" "Failed to patch vbmeta.img"
+        yellow "Failed to patch vbmeta.img"
         return 1
     fi
 }
@@ -1815,7 +1815,7 @@ export RELEASE_TAG="${RELEASE_TAG:-assets}"
 # Check if GitHub CLI is installed
 check_gh_cli() {
     if ! command -v gh > /dev/null 2>&1; then
-        yellow "未找到 GitHub CLI (gh)。" "GitHub CLI (gh) not found."
+        yellow "GitHub CLI (gh) not found."
         return 1
     fi
     return 0
@@ -1853,7 +1853,7 @@ download_from_release() {
         asset_name=$(generate_asset_name "$file_path")
         local download_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${RELEASE_TAG}/${asset_name}"
 
-        blue "尝试从 GitHub Release 下载: $file_path" "Attempting download from GitHub Release: $file_path"
+        blue "Attempting download from GitHub Release: $file_path"
         blue "     GitHub Asset Name: $asset_name" "GitHub Asset Name: $asset_name"
         blue "     Download URL: $download_url" "Download URL: $download_url"
 
@@ -1868,25 +1868,25 @@ download_from_release() {
                     mv "$downloaded_file" "$file_path"
                 fi
                 if [[ -f "$file_path" ]]; then
-                    blue "通过 GitHub CLI 成功下载: $file_path" "Successfully downloaded via GitHub CLI: $file_path"
+                    blue "Successfully downloaded via GitHub CLI: $file_path"
                     return 0
                 fi
             fi
-            yellow "GitHub CLI 下载失败，尝试直接下载..." "GitHub CLI download failed, trying direct download..."
+            yellow "GitHub CLI download failed, trying direct download..."
         fi
 
         # If GitHub CLI unavailable or fails, use curl for direct download
         if curl -L --fail -o "$file_path.tmp" "$download_url"; then
             mv "$file_path.tmp" "$file_path"
-            blue "直接下载成功: $file_path" "Direct download successful: $file_path"
+            blue "Direct download successful: $file_path"
             return 0
         else
             rm -f "$file_path.tmp"
-            error "下载失败: $file_path (URL: $download_url)" "Download failed: $file_path (URL: $download_url)"
+            error "Download failed: $file_path (URL: $download_url)"
             return 1
         fi
     else
-        green "文件已存在，跳过下载: $file_path" "File already exists, skipping download: $file_path"
+        green "File already exists, skipping download: $file_path"
     fi
 }
 
@@ -1895,16 +1895,16 @@ ensure_resource_available() {
     local resource_path="$1"
 
     if [[ ! -f "$resource_path" ]]; then
-        yellow "本地缺失资源: $resource_path，正在尝试下载..." "Resource missing locally: $resource_path, attempting download..."
+        yellow "Resource missing locally: $resource_path, attempting download..."
         if download_from_release "$resource_path"; then
             return 0
         else
-            error "错误: 无法获取所需资源 $resource_path" "Error: Could not acquire required resource $resource_path"
-            error "请手动放置文件或上传到 GitHub Release" "Please place file manually or upload to GitHub Release"
+            error "Error: Could not acquire required resource $resource_path"
+            error "Please place file manually or upload to GitHub Release"
             return 1
         fi
     else
-        green "资源已存在: $resource_path" "Resource exists: $resource_path"
+        green "Resource exists: $resource_path"
         return 0
     fi
 }
@@ -1949,7 +1949,7 @@ insertion = newline.join(
     (
         "        <com.oplus.settings.widget.preference.SettingsSimpleJumpPreference "
         'android:layout="@layout/coui_preference" '
-        'android:title="Oplus 身份管理" '
+        'android:title="Oplus Identity Manager" '
         'android:key="oplus_identity_manager" '
         'android:order="3260" '
         'settings:layoutCategory="no_icon_and_summary">',
@@ -1966,14 +1966,12 @@ PY
 # caller that still requests them gets a clear status and the modern helper
 # names remain available for all current device definitions.
 fix_oldfaceunlock() {
-    yellow "旧版人脸解锁补丁接口已停用，请使用显式 face-unlock 资源" \
-        "Legacy face-unlock patch entry point is disabled; use an explicit face-unlock resource"
+    yellow "Legacy face-unlock patch entry point is disabled; use an explicit face-unlock resource"
     return 1
 }
 
 patch_smartsidecar() {
-    yellow "旧版 SmartSideBar 补丁接口已停用，请使用设备资源" \
-        "Legacy SmartSideBar patch entry point is disabled; use a device resource"
+    yellow "Legacy SmartSideBar patch entry point is disabled; use a device resource"
     return 1
 }
 
@@ -2013,15 +2011,13 @@ install_property_compat_policy() {
     done
     [[ -n "${source}" ]] || return 0
     python3 -m json.tool "${source}" >/dev/null 2>&1 || {
-        error "property_compat.json 格式无效: ${source}" \
-            "Invalid property_compat.json syntax: ${source}"
+        error "Invalid property_compat.json syntax: ${source}"
         return 1
     }
     local destination="build/portrom/images/system_ext/etc/oplus/property_compat.json"
     mkdir -p "$(dirname "${destination}")" || return 1
     install -m 0644 "${source}" "${destination}" || return 1
-    blue "已安装属性兼容策略: ${source}" \
-        "Installed property compatibility policy: ${source}"
+    blue "Installed property compatibility policy: ${source}"
 }
 
 ensure_android_ext_shared_library() {
@@ -2122,8 +2118,7 @@ _port::patch_ims_stack_for_vndk30() {
         rm -f -- "${image_root}/system_ext/${manifest}" || return 1
     done
     rm -rf -- "${image_root}/system_ext/priv-app/ims/oat" "${image_root}/system_ext/priv-app/qcrilmsgtunnel/oat" 
-    blue "已启用 Qualcomm HIDL IMS 兼容包并清理旧 oat" \
-        "Enabled the Qualcomm HIDL IMS compatibility APK and removed stale oat files"
+    blue "Enabled the Qualcomm HIDL IMS compatibility APK and removed stale oat files"
 }
 
 _port::selinux_find_compiler() {
@@ -2246,7 +2241,7 @@ _port::patch_performance_sepolicy() {
     local policy_version compiler prod_tmp debug_tmp
     policy_version="$(_port::selinux_policy_version)" || return 0
     compiler="$(_port::selinux_find_compiler 2>/dev/null)" || {
-        yellow "未找到兼容 secilc，保留 donor 预编译策略" "Compatible secilc unavailable; keeping donor precompiled policy"
+        yellow "Compatible secilc unavailable; keeping donor precompiled policy"
         return 0
     }
     mkdir -p "${odm_dir}" || return 1
@@ -2259,7 +2254,7 @@ _port::patch_performance_sepolicy() {
         "${vendor_cil}" "${vendor_public}" "${system_ext_cil}" "${product_cil}" \
         "${image_root}/odm/etc/selinux/odm_sepolicy.cil" 2>/dev/null; then
         rm -f "${prod_tmp}" "${debug_tmp}"
-        yellow "性能策略预编译失败，保留 donor 策略" "Performance policy precompile failed; keeping donor policy"
+        yellow "Performance policy precompile failed; keeping donor policy"
         return 0
     fi
     if ! "${compiler}" -m -M true -G -N -c "${policy_version%%.*}" \
@@ -2269,7 +2264,7 @@ _port::patch_performance_sepolicy() {
         "${vendor_debug_cil}" "${vendor_public_debug}" "${system_ext_debug_cil}" "${product_debug_cil}" \
         "${image_root}/odm/etc/selinux/odm_sepolicy.cil" 2>/dev/null; then
         rm -f "${prod_tmp}" "${debug_tmp}"
-        yellow "性能 debug 策略预编译失败，保留 donor 策略" "Performance debug policy precompile failed; keeping donor policy"
+        yellow "Performance debug policy precompile failed; keeping donor policy"
         return 0
     fi
     mv -f "${prod_tmp}" "${odm_dir}/precompiled_sepolicy" || return 1
@@ -2338,7 +2333,7 @@ _port::recompile_odm_precompiled_sepolicy() {
     local policy_version compiler prod_tmp debug_tmp
     policy_version="$(_port::selinux_policy_version)" || return 0
     compiler="$(_port::selinux_find_compiler 2>/dev/null)" || {
-        yellow "未找到 secilc，跳过 ODM precompiled_sepolicy 同步" "secilc unavailable; skipping ODM precompiled_sepolicy refresh"
+        yellow "secilc unavailable; skipping ODM precompiled_sepolicy refresh"
         return 0
     }
 
@@ -2353,7 +2348,7 @@ _port::recompile_odm_precompiled_sepolicy() {
         "${system_ext_dir}/system_ext_sepolicy_debug.cil" \
         "${product_dir}/product_sepolicy_debug.cil" "${policy_version}"; then
         rm -f "${prod_tmp}" "${debug_tmp}"
-        error "ODM precompiled_sepolicy 编译失败" "ODM precompiled_sepolicy compile failed"
+        error "ODM precompiled_sepolicy compile failed"
         return 1
     fi
 
@@ -2377,7 +2372,7 @@ _port::recompile_odm_precompiled_sepolicy() {
     if [[ -f "${sysext_se}" && -f "${sysext_map}" ]]; then
         cat "${sysext_se}" "${sysext_map}" | sha256sum | awk '{print $1}' > "${odm_dir}/precompiled_sepolicy.system_ext_sepolicy_and_mapping.sha256"
     fi
-    green "已重新编译 ODM precompiled_sepolicy 并同步 SHA256" "Recompiled ODM precompiled_sepolicy and synced SHA256 digests"
+    green "Recompiled ODM precompiled_sepolicy and synced SHA256 digests"
 }
 _port::postdata_badging_lines() {
     local apk="$1"
@@ -2452,8 +2447,7 @@ _port::postdata_patch_selinux_contexts() {
     local runtime_contexts="${images_root}/vendor/etc/selinux/vendor_file_contexts"
 
     if [[ ! -f "${config_contexts}" ]]; then
-        error "缺少 vendor_file_contexts，无法修复 EROFS 标签: ${config_contexts}" \
-            "vendor_file_contexts is missing; cannot fix EROFS labels: ${config_contexts}"
+        error "vendor_file_contexts is missing; cannot fix EROFS labels: ${config_contexts}"
         return 1
     fi
     _port::postdata_backup_once "${config_contexts}" \
@@ -2468,11 +2462,9 @@ _port::postdata_patch_selinux_contexts() {
             "${backup_root}/originals/selinux/vendor_file_contexts" || return 1
         _port::postdata_patch_selinux_context_file "${runtime_contexts}" || return 1
     else
-        yellow "未找到运行时 vendor_file_contexts，跳过运行时标签补丁" \
-            "Runtime vendor_file_contexts is absent; skipping runtime label patch"
+        yellow "Runtime vendor_file_contexts is absent; skipping runtime label patch"
     fi
-    green "Android 17 SELinux 标签已修复（vendor overlay、/dev/ion）" \
-        "Android 17 SELinux labels fixed (vendor overlays and /dev/ion)"
+    green "Android 17 SELinux labels fixed (vendor overlays and /dev/ion)"
 }
 
 _port::postdata_install_omapi_manifest() {
@@ -2482,14 +2474,12 @@ _port::postdata_install_omapi_manifest() {
     local target_file="${images_root}/odm/etc/vintf/manifest/secure_element_omapi_service.xml"
 
     if [[ ! -f "${source_file}" ]]; then
-        error "缺少 Android 17 OMAPI VINTF 片段: ${source_file}" \
-            "Android 17 OMAPI VINTF fragment is missing: ${source_file}"
+        error "Android 17 OMAPI VINTF fragment is missing: ${source_file}"
         return 1
     fi
     mkdir -p "$(dirname "${target_file}")" || return 1
     if cmp -s "${source_file}" "${target_file}"; then
-        green "android.se.omapi VINTF 声明已存在，保留当前文件" \
-            "android.se.omapi VINTF declaration is already present"
+        green "android.se.omapi VINTF declaration is already present"
         return 0
     fi
     _port::postdata_backup_once "${target_file}" \
@@ -2497,12 +2487,10 @@ _port::postdata_install_omapi_manifest() {
     cp -p -- "${source_file}" "${target_file}" || return 1
     if ! grep -Eq '<name>android\.se\.omapi</name>|<name>ISecureElementService</name>|<instance>default</instance>' \
         "${target_file}"; then
-        error "安装后的 OMAPI VINTF 片段校验失败" \
-            "Installed OMAPI VINTF fragment failed validation"
+        error "Installed OMAPI VINTF fragment failed validation"
         return 1
     fi
-    green "已补齐 android.se.omapi/ISecureElementService VINTF 声明" \
-        "Added android.se.omapi/ISecureElementService VINTF declaration"
+    green "Added android.se.omapi/ISecureElementService VINTF declaration"
 }
 
 _port::postdata_disable_incompatible_loc_sys_service() {
@@ -2512,8 +2500,7 @@ _port::postdata_disable_incompatible_loc_sys_service() {
     local temp_file
 
     [[ -f "${rc_file}" ]] || {
-        yellow "未找到 loc_sys_service.rc，跳过旧 vendor GNSS AIDL 客户端修复" \
-            "loc_sys_service.rc is absent; skipping the legacy-vendor GNSS AIDL client fix"
+        yellow "loc_sys_service.rc is absent; skipping the legacy-vendor GNSS AIDL client fix"
         return 0
     }
 
@@ -2560,8 +2547,7 @@ _port::postdata_disable_incompatible_loc_sys_service() {
             END { exit(have_disabled ? 0 : 1) }
         ' "${rc_file}" > "${temp_file}" || {
             rm -f -- "${temp_file}"
-            error "无法禁用不兼容的 loc_sys_service" \
-                "Could not disable the incompatible loc_sys_service"
+            error "Could not disable the incompatible loc_sys_service"
             return 1
         }
         mv -f -- "${temp_file}" "${rc_file}" || return 1
@@ -2570,12 +2556,10 @@ _port::postdata_disable_incompatible_loc_sys_service() {
     if ! grep -Eq '^[[:space:]]+disabled[[:space:]]*$' "${rc_file}" \
         || grep -Eq '^[[:space:]]*start[[:space:]]+loc_sys_service[[:space:]]*$' "${rc_file}" \
         || grep -Eq '^on[[:space:]]+early-boot[[:space:]]*$' "${rc_file}"; then
-        error "loc_sys_service 禁用校验失败" \
-            "loc_sys_service disable validation failed"
+        error "loc_sys_service disable validation failed"
         return 1
     fi
-    green "已禁用依赖 AIDL GNSS 的 loc_sys_service，保留旧 HIDL GNSS" \
-        "Disabled the AIDL-dependent loc_sys_service; legacy HIDL GNSS remains enabled"
+    green "Disabled the AIDL-dependent loc_sys_service; legacy HIDL GNSS remains enabled"
 }
 
 # Disable init triggers that loop/abort on legacy 4.19 kernels without AF_VSOCK
@@ -2622,7 +2606,7 @@ new_text = "".join(out)
 if new_text != "".join(orig):
     open(path, "w", encoding="utf-8").write(new_text)
 EOF_PERFETTO_RC
-        green "已禁用缺少 AF_VSOCK 的 traced 重启循环" "Disabled vsock-dependent traced restart loop in perfetto.rc"
+        green "Disabled vsock-dependent traced restart loop in perfetto.rc"
     fi
 
     local rel rc_file
@@ -2654,7 +2638,7 @@ if changed:
     open(path, "w", encoding="utf-8").write("".join(out))
 EOF_VENDOR_DEBUG_RC
     done
-    green "已清理 userdebug 专用 vendor init debug exec 项" "Disabled userdebug-only vendor init debug exec hooks"
+    green "Disabled userdebug-only vendor init debug exec hooks"
 }
 
 _port::postdata_patch_framework_vintf_compat() {
@@ -2676,13 +2660,11 @@ _port::postdata_patch_framework_vintf_compat() {
     )
 
     [[ -d "${matrix_dir}" ]] || {
-        error "缺少 framework VINTF 目录: ${matrix_dir}" \
-            "Framework VINTF directory is missing: ${matrix_dir}"
+        error "Framework VINTF directory is missing: ${matrix_dir}"
         return 1
     }
     [[ -f "${device_matrix}" ]] || {
-        error "缺少 device compatibility matrix: ${device_matrix}" \
-            "Device compatibility matrix is missing: ${device_matrix}"
+        error "Device compatibility matrix is missing: ${device_matrix}"
         return 1
     }
 
@@ -2691,8 +2673,7 @@ _port::postdata_patch_framework_vintf_compat() {
     # the vendor before ActivityTaskManager can consider the build consistent.
     if [[ -f "${fcm5_target}" ]]; then
         if ! grep -Eq '<compatibility-matrix[^>]*level="5"' "${fcm5_target}"; then
-            error "现有 compatibility_matrix.5.xml 不是 FCM 5 矩阵" \
-                "Existing compatibility_matrix.5.xml is not an FCM 5 matrix"
+            error "Existing compatibility_matrix.5.xml is not an FCM 5 matrix"
             return 1
         fi
     else
@@ -2704,8 +2685,7 @@ _port::postdata_patch_framework_vintf_compat() {
             fi
         done
         if [[ -z "${fcm5_source}" ]]; then
-            error "找不到可信的 FCM 5 compatibility matrix 来源" \
-                "Could not find a trusted FCM 5 compatibility matrix source"
+            error "Could not find a trusted FCM 5 compatibility matrix source"
             return 1
         fi
         _port::postdata_backup_once "${fcm5_target}" \
@@ -2713,12 +2693,10 @@ _port::postdata_patch_framework_vintf_compat() {
         mkdir -p "${matrix_dir}" || return 1
         cp -p -- "${fcm5_source}" "${fcm5_target}" || return 1
         if ! grep -Eq '<compatibility-matrix[^>]*level="5"' "${fcm5_target}"; then
-            error "安装后的 FCM 5 compatibility matrix 校验失败" \
-                "Installed FCM 5 compatibility matrix failed validation"
+            error "Installed FCM 5 compatibility matrix failed validation"
             return 1
         fi
-        green "已补齐 FCM 5 framework compatibility matrix" \
-            "Installed the FCM 5 framework compatibility matrix"
+        green "Installed the FCM 5 framework compatibility matrix"
     fi
 
     # Ensure compatibility_matrix.6.xml is present and un-renamed
@@ -2748,8 +2726,7 @@ _port::postdata_patch_framework_vintf_compat() {
             END { exit(inserted ? 0 : 1) }
         ' "${fcm5_target}" > "${temp_file}" || {
             rm -f -- "${temp_file}"
-            error "无法在 FCM 5 matrix 中加入 4.19 内核兼容项" \
-                "Could not add the 4.19 kernel compatibility entry to FCM 5"
+            error "Could not add the 4.19 kernel compatibility entry to FCM 5"
             return 1
         }
         mv -f -- "${temp_file}" "${fcm5_target}" || return 1
@@ -2772,16 +2749,14 @@ _port::postdata_patch_framework_vintf_compat() {
             END { exit(inserted ? 0 : 1) }
         ' "${device_matrix}" > "${temp_file}" || {
             rm -f -- "${temp_file}"
-            error "无法在 framework matrix 中加入 sepolicy 30.0" \
-                "Could not add sepolicy 30.0 to the framework matrix"
+            error "Could not add sepolicy 30.0 to the framework matrix"
             return 1
         }
         mv -f -- "${temp_file}" "${device_matrix}" || return 1
     fi
 
     [[ -f "${system_ext_manifest}" ]] || {
-        error "缺少 system_ext framework manifest: ${system_ext_manifest}" \
-            "system_ext framework manifest is missing: ${system_ext_manifest}"
+        error "system_ext framework manifest is missing: ${system_ext_manifest}"
         return 1
     }
     if ! awk '
@@ -2804,8 +2779,7 @@ _port::postdata_patch_framework_vintf_compat() {
             END { exit(inserted ? 0 : 1) }
         ' "${system_ext_manifest}" > "${temp_file}" || {
             rm -f -- "${temp_file}"
-            error "无法在 system_ext manifest 中加入 vendor-ndk 30" \
-                "Could not add vendor-ndk 30 to the system_ext manifest"
+            error "Could not add vendor-ndk 30 to the system_ext manifest"
             return 1
         }
         mv -f -- "${temp_file}" "${system_ext_manifest}" || return 1
@@ -2856,8 +2830,7 @@ _port::postdata_patch_framework_vintf_compat() {
             END { exit(inserted ? 0 : 1) }
         ' "${device_matrix}" > "${temp_file}" || {
             rm -f -- "${temp_file}"
-            error "无法在 device compatibility matrix 中加入旧 HAL 兼容项" \
-                "Could not add legacy HAL compatibility entries to the device matrix"
+            error "Could not add legacy HAL compatibility entries to the device matrix"
             return 1
         }
         mv -f -- "${temp_file}" "${device_matrix}" || return 1
@@ -2867,12 +2840,10 @@ _port::postdata_patch_framework_vintf_compat() {
         || ! grep -Fq '<sepolicy-version>30.0</sepolicy-version>' "${device_matrix}" \
         || ! grep -Fq '<name>android.hardware.memtrack</name>' "${device_matrix}" \
         || ! grep -Fq '<name>ILocHidlGnss</name>' "${device_matrix}"; then
-        error "framework VINTF 兼容项最终校验失败" \
-            "Final framework VINTF compatibility validation failed"
+        error "Final framework VINTF compatibility validation failed"
         return 1
     fi
-    green "已加入 Android 11 vendor 的 FCM5/VNDK30 与旧 HAL 兼容项" \
-        "Added FCM5/VNDK30 and legacy HAL compatibility for the Android 11 vendor"
+    green "Added FCM5/VNDK30 and legacy HAL compatibility for the Android 11 vendor"
 }
 
 _port::postdata_patch_nfc_defaults() {
@@ -2882,8 +2853,7 @@ _port::postdata_patch_nfc_defaults() {
     local temp_file
 
     if [[ ! -f "${prop_file}" ]]; then
-        yellow "缺少 my_product/build.prop，跳过 NFC 默认值修复" \
-            "my_product/build.prop is missing; skipping NFC default properties"
+        yellow "my_product/build.prop is missing; skipping NFC default properties"
         return 0
     fi
 
@@ -2918,11 +2888,10 @@ _port::postdata_patch_nfc_defaults() {
     if [[ "$(grep -cFx 'persist.nfc.smartcard.recorder.enable=false' "${prop_file}")" -ne 1 ]] \
         || [[ "$(grep -cFx 'persist.nfc.vendor_debug_enabled=false' "${prop_file}")" -ne 1 ]] \
         || [[ "$(grep -cFx 'persist.nfc.snoop_log_mode=filtered' "${prop_file}")" -ne 1 ]]; then
-        error "NFC 默认属性最终校验失败" "Final NFC default property validation failed"
+        error "Final NFC default property validation failed"
         return 1
     fi
-    green "已关闭 NFC 调试/智能卡记录默认值" \
-        "Disabled NFC debug and smart-card recording by default"
+    green "Disabled NFC debug and smart-card recording by default"
 }
 
 _port::postdata_install_vendor_ueventd_compat() {
@@ -2937,24 +2906,21 @@ _port::postdata_install_vendor_ueventd_compat() {
     # instead, so without this tiny bridge all legacy /dev permissions and
     # firmware_directories rules are silently skipped by ueventd.
     if [[ ! -f "${legacy_file}" ]]; then
-        yellow "缺少 legacy vendor/ueventd.rc，跳过 ueventd 兼容桥" \
-            "Legacy vendor/ueventd.rc is missing; skipping the ueventd bridge"
+        yellow "Legacy vendor/ueventd.rc is missing; skipping the ueventd bridge"
         return 0
     fi
 
     if [[ -f "${target_file}" ]]; then
         if grep -Eq '^[[:space:]]*import[[:space:]]+/vendor/ueventd\.rc[[:space:]]*$' \
             "${target_file}"; then
-            green "vendor ueventd 兼容桥已存在" \
-                "Vendor ueventd compatibility bridge already exists"
+            green "Vendor ueventd compatibility bridge already exists"
             return 0
         fi
         target_size="$(stat -c '%s' "${target_file}" 2>/dev/null || printf '0')"
         # Do not replace a complete modern vendor ueventd file.  Only replace
         # the old empty/short stub; a full file already contains its own rules.
         if [[ "${target_size}" -gt 1024 ]]; then
-            yellow "保留现有完整 vendor/etc/ueventd.rc（${target_size} bytes）" \
-                "Keeping existing complete vendor/etc/ueventd.rc (${target_size} bytes)"
+            yellow "Keeping existing complete vendor/etc/ueventd.rc (${target_size} bytes)"
             return 0
         fi
     fi
@@ -2968,12 +2934,10 @@ _port::postdata_install_vendor_ueventd_compat() {
         'import /vendor/ueventd.rc' > "${target_file}" || return 1
     chmod 0644 "${target_file}" || return 1
     if ! grep -Eq '^import /vendor/ueventd\.rc$' "${target_file}"; then
-        error "vendor ueventd 兼容桥写入失败" \
-            "Failed to install vendor ueventd compatibility bridge"
+        error "Failed to install vendor ueventd compatibility bridge"
         return 1
     fi
-    green "已补齐 vendor/etc/ueventd.rc → /vendor/ueventd.rc 兼容桥" \
-        "Added vendor/etc/ueventd.rc -> /vendor/ueventd.rc compatibility bridge"
+    green "Added vendor/etc/ueventd.rc -> /vendor/ueventd.rc compatibility bridge"
 }
 
 _port::postdata_replace_audio_effect_center() {
@@ -2986,8 +2950,7 @@ _port::postdata_replace_audio_effect_center() {
         rm -rf -- "${target_dir}"
         mkdir -p "$(dirname "${target_dir}")"
         cp -a -- "${custom_aec}" "${target_dir}"
-        green "已使用 devices/common/AudioEffectCenter 最新 Dolby 效果中心替换" \
-            "Replaced AudioEffectCenter with latest Dolby version from devices/common"
+        green "Replaced AudioEffectCenter with latest Dolby version from devices/common"
         return 0
     fi
 
@@ -3019,13 +2982,11 @@ _port::postdata_replace_audio_effect_center() {
         fi
     done
     if [[ -z "${source_img}" ]]; then
-        yellow "找不到原始 Android 17 my_product.img，跳过 AudioEffectCenter 修复" \
-            "Original Android 17 my_product.img is unavailable; skipping AudioEffectCenter fix"
+        yellow "Original Android 17 my_product.img is unavailable; skipping AudioEffectCenter fix"
         return 0
     fi
     if [[ ! -x "${gettype_tool}" || ! -x "${erofs_tool}" ]]; then
-        error "缺少 EROFS 提取工具，无法恢复 Android 17 AudioEffectCenter" \
-            "EROFS extraction tools are missing; cannot restore Android 17 AudioEffectCenter"
+        error "EROFS extraction tools are missing; cannot restore Android 17 AudioEffectCenter"
         return 1
     fi
 
@@ -3036,8 +2997,7 @@ _port::postdata_replace_audio_effect_center() {
             if ! "${erofs_tool}" -X /app/AudioEffectCenter -i "${source_img}" \
                 -o "${extract_root}" >/dev/null 2>&1; then
                 rm -rf -- "${extract_root}"
-                error "提取 Android 17 AudioEffectCenter 失败: ${source_img}" \
-                    "Failed to extract Android 17 AudioEffectCenter: ${source_img}"
+                error "Failed to extract Android 17 AudioEffectCenter: ${source_img}"
                 return 1
             fi
             ;;
@@ -3045,15 +3005,13 @@ _port::postdata_replace_audio_effect_center() {
             if [[ ! -f "${imgextractor}" ]] || ! python3 "${imgextractor}" \
                 "${source_img}" "${extract_root}" >/dev/null 2>&1; then
                 rm -rf -- "${extract_root}"
-                error "提取 ext my_product.img 失败: ${source_img}" \
-                    "Failed to extract ext my_product.img: ${source_img}"
+                error "Failed to extract ext my_product.img: ${source_img}"
                 return 1
             fi
             ;;
         *)
             rm -rf -- "${extract_root}"
-            error "无法识别 my_product.img 文件系统: ${source_type:-unknown}" \
-                "Unknown my_product.img filesystem: ${source_type:-unknown}"
+            error "Unknown my_product.img filesystem: ${source_type:-unknown}"
             return 1
             ;;
     esac
@@ -3066,8 +3024,7 @@ _port::postdata_replace_audio_effect_center() {
     fi
     if [[ ! -f "${source_dir}/AudioEffectCenter.apk" ]]; then
         rm -rf -- "${extract_root}"
-        yellow "Android 17 my_product 未提供 AudioEffectCenter，保留移植包当前版本" \
-            "Android 17 my_product has no AudioEffectCenter; keeping the port version"
+        yellow "Android 17 my_product has no AudioEffectCenter; keeping the port version"
         return 0
     fi
 
@@ -3089,13 +3046,11 @@ _port::postdata_replace_audio_effect_center() {
     target_file="${target_dir}/AudioEffectCenter.apk"
     if ! cmp -s "${source_dir}/AudioEffectCenter.apk" "${target_file}"; then
         rm -rf -- "${extract_root}"
-        error "AudioEffectCenter APK 替换后校验失败" \
-            "AudioEffectCenter APK failed verification after replacement"
+        error "AudioEffectCenter APK failed verification after replacement"
         return 1
     fi
     rm -rf -- "${extract_root}"
-    green "已恢复 Android 17 AudioEffectCenter APK/vdex（来源 ${source_img}）" \
-        "Restored Android 17 AudioEffectCenter APK/vdex from ${source_img}"
+    green "Restored Android 17 AudioEffectCenter APK/vdex from ${source_img}"
 }
 
 _port::postdata_map_dir() {
@@ -3211,8 +3166,7 @@ _port::postdata_install_mapping() {
         [[ "${name}" == "30.0.compat.cil" && "${partition}" != "system" ]] && file_required="false"
         target_file="${target_dir}/${name}"
         if _port::postdata_map_file_valid "${target_file}"; then
-            blue "已存在有效 ${partition}/${name}，保留当前文件" \
-                "Keeping existing valid ${partition}/${name}"
+            blue "Keeping existing valid ${partition}/${name}"
             continue
         fi
 
@@ -3220,12 +3174,10 @@ _port::postdata_install_mapping() {
         if [[ -z "${source_dir}" || ! -f "${source_file}" ]] \
             || ! _port::postdata_map_file_valid "${source_file}"; then
             if [[ "${file_required}" == "true" ]]; then
-                error "缺少可信 SELinux mapping: ${partition}/${name}" \
-                    "Missing trusted SELinux mapping: ${partition}/${name}"
+                error "Missing trusted SELinux mapping: ${partition}/${name}"
                 return 1
             fi
-            yellow "来源没有可用 ${partition}/${name}，跳过可选文件" \
-                "No usable ${partition}/${name} in source; skipping optional file"
+            yellow "No usable ${partition}/${name} in source; skipping optional file"
             continue
         fi
 
@@ -3234,13 +3186,11 @@ _port::postdata_install_mapping() {
         mkdir -p "${target_dir}" || return 1
         cp -p -- "${source_file}" "${target_file}" || return 1
         if ! _port::postdata_map_file_valid "${target_file}"; then
-            error "安装后 SELinux mapping 校验失败: ${target_file}" \
-                "SELinux mapping validation failed after install: ${target_file}"
+            error "SELinux mapping validation failed after install: ${target_file}"
             return 1
         fi
         installed=1
-        blue "补齐 ${partition}/${name}（来源 ${source_root}）" \
-            "Installed ${partition}/${name} from ${source_root}"
+        blue "Installed ${partition}/${name} from ${source_root}"
     done
 
     return 0
@@ -3253,12 +3203,10 @@ _port::postdata_prepare_mapping() {
 
     source_root="$(_port::postdata_map_source_root 2>/dev/null || true)"
     if [[ -z "${source_root}" ]]; then
-        error "找不到可信 Android 16/30.0 SELinux mapping 来源" \
-            "Could not find a trusted Android 16/30.0 SELinux mapping source"
+        error "Could not find a trusted Android 16/30.0 SELinux mapping source"
         return 1
     fi
-    blue "使用 SELinux 30.0 mapping 来源: ${source_root}" \
-        "Using SELinux 30.0 mapping source: ${source_root}"
+    blue "Using SELinux 30.0 mapping source: ${source_root}"
 
     _port::postdata_install_mapping "${source_root}" "${images_root}" "${backup_root}" system true || return 1
     _port::postdata_install_mapping "${source_root}" "${images_root}" "${backup_root}" system_ext true || return 1
@@ -3268,8 +3216,7 @@ _port::postdata_prepare_mapping() {
         "${images_root}/system/system/etc/selinux/mapping/30.0.cil" \
         "${images_root}/system/system/etc/selinux/mapping/30.0.compat.cil"; do
         if ! _port::postdata_map_file_valid "${_postdata_map}"; then
-            error "最终 system 30.0 mapping 无效: ${_postdata_map}" \
-                "Final system 30.0 mapping is invalid: ${_postdata_map}"
+            error "Final system 30.0 mapping is invalid: ${_postdata_map}"
             return 1
         fi
         _postdata_map_hash="$(port_sha256_file "${_postdata_map}")" || return 1
@@ -3302,8 +3249,7 @@ _port::stage_postdata_compat() {
     case "${port_android_version:-}" in
         16|17) ;;
         *)
-            blue "跳过 Android 16/17 开机后兼容修复（当前 Android ${port_android_version:-unknown}）" \
-                "Skipping Android 16/17 post-data compatibility fixes (Android ${port_android_version:-unknown})"
+            blue "Skipping Android 16/17 post-data compatibility fixes (Android ${port_android_version:-unknown})"
             return 0
             ;;
     esac
@@ -3346,32 +3292,28 @@ _port::stage_postdata_compat() {
                 mv -f -- "${qspm_tmp}" "${qspm_policy}" || return 1
             fi
             if [[ "$(grep -cFx 'renameat2: 1' "${qspm_policy}")" -ne 1 ]]; then
-                error "qspm.policy 中 renameat2: 1 数量异常" "qspm.policy has an invalid renameat2 rule count"
+                error "qspm.policy has an invalid renameat2 rule count"
                 return 1
             fi
-            green "Android 17 qspm 已放行 renameat2" "Android 17 qspm allows renameat2"
+            green "Android 17 qspm allows renameat2"
         else
-            yellow "未找到 ${qspm_policy}，跳过 qspm 修复" \
-                "${qspm_policy} not found; skipping qspm fix"
+            yellow "${qspm_policy} not found; skipping qspm fix"
         fi
     fi
 
     # The Wi-Fi resource guard is shared by Android 16 and Android 17.  It is
     # intentionally the only compatibility edit applied to Android 16 here.
     if [[ ! -f "${wifi_rro}" ]]; then
-        yellow "未找到 OplusWifiResource.apk，跳过 Wi-Fi RRO 修复" \
-            "OplusWifiResource.apk not found; skipping Wi-Fi RRO fix"
+        yellow "OplusWifiResource.apk not found; skipping Wi-Fi RRO fix"
         return 0
     fi
     if [[ ! -f "${framework_res}" || ! -f "${oplus_framework_res}" ]]; then
-        yellow "缺少 Android 17 framework 资源，跳过 Wi-Fi RRO 修复" \
-            "Android 17 framework resources are incomplete; skipping Wi-Fi RRO fix"
+        yellow "Android 17 framework resources are incomplete; skipping Wi-Fi RRO fix"
         return 0
     fi
     for _postdata_tool in "${apkeditor_jar}" "${aapt2}" "${apksigner}" "${signing_key}" "${signing_cert}"; do
         if [[ ! -f "${_postdata_tool}" ]]; then
-            error "缺少 Android 17 RRO 工具或签名材料: ${_postdata_tool}" \
-                "Missing Android 17 RRO tool or signing material: ${_postdata_tool}"
+            error "Missing Android 17 RRO tool or signing material: ${_postdata_tool}"
             return 1
         fi
     done
@@ -3379,8 +3321,7 @@ _port::stage_postdata_compat() {
     _port::postdata_backup_once "${wifi_rro}" "${backup_root}/originals/OplusWifiResource.apk" || return 1
     original_meta="$(_port::postdata_badging_lines "${wifi_rro}")"
     if [[ -z "${original_meta}" ]]; then
-        error "无法读取 OplusWifiResource.apk 的 manifest 元数据" \
-            "Could not read OplusWifiResource.apk manifest metadata"
+        error "Could not read OplusWifiResource.apk manifest metadata"
         return 1
     fi
 
@@ -3388,12 +3329,10 @@ _port::stage_postdata_compat() {
     # re-sign; keeps the stage idempotent.
     if _port::postdata_wifi_bool_true "${wifi_rro}"; then
         if ! "${apksigner}" verify --verbose "${wifi_rro}" >/dev/null 2>&1; then
-            error "现有 OplusWifiResource.apk 签名验证失败" \
-                "Existing OplusWifiResource.apk failed signature verification"
+            error "Existing OplusWifiResource.apk failed signature verification"
             return 1
         fi
-        green "OplusWifiResource.apk 已是兼容配置，跳过重编译" \
-            "OplusWifiResource.apk already has the compatibility flag"
+        green "OplusWifiResource.apk already has the compatibility flag"
         return 0
     fi
 
@@ -3405,61 +3344,53 @@ _port::stage_postdata_compat() {
     if ! java -jar "${apkeditor_jar}" d -f -t xml \
         -i "${wifi_rro}" -o "${decoded_dir}" \
         -framework "${framework_res}" -framework "${oplus_framework_res}"; then
-        error "使用 APKEditor 解码 OplusWifiResource.apk 失败" \
-            "APKEditor failed to decode OplusWifiResource.apk"
+        error "APKEditor failed to decode OplusWifiResource.apk"
         return 1
     fi
 
     bool_file="$(grep -R -l --include='bools.xml' 'config_wifiChannelUtilizationOverrideEnabled' \
         "${decoded_dir}" 2>/dev/null | head -n 1)"
     if [[ -z "${bool_file}" ]]; then
-        error "RRO 中不存在 config_wifiChannelUtilizationOverrideEnabled" \
-            "RRO does not contain config_wifiChannelUtilizationOverrideEnabled"
+        error "RRO does not contain config_wifiChannelUtilizationOverrideEnabled"
         return 1
     fi
     sed -E -i \
         's#(<bool[[:space:]]+name="config_wifiChannelUtilizationOverrideEnabled">)[^<]*(</bool>)#\1true\2#' \
         "${bool_file}"
     if ! grep -Eq '<bool[[:space:]]+name="config_wifiChannelUtilizationOverrideEnabled">true</bool>' "${bool_file}"; then
-        error "写入 Wi-Fi channel utilization 兼容值失败" \
-            "Failed to set the Wi-Fi channel utilization compatibility value"
+        error "Failed to set the Wi-Fi channel utilization compatibility value"
         return 1
     fi
 
     if ! java -jar "${apkeditor_jar}" b -f \
         -i "${decoded_dir}" -o "${unsigned_apk}" \
         -framework "${framework_res}" -framework "${oplus_framework_res}"; then
-        error "使用 APKEditor 重编译 OplusWifiResource.apk 失败" \
-            "APKEditor failed to rebuild OplusWifiResource.apk"
+        error "APKEditor failed to rebuild OplusWifiResource.apk"
         return 1
     fi
     if ! "${apksigner}" sign --in "${unsigned_apk}" --out "${signed_apk}" \
         --key "${signing_key}" --cert "${signing_cert}" \
         --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true; then
-        error "OplusWifiResource.apk 签名失败" "Failed to sign OplusWifiResource.apk"
+        error "Failed to sign OplusWifiResource.apk"
         return 1
     fi
     if ! "${apksigner}" verify --verbose "${signed_apk}"; then
-        error "重编译后的 OplusWifiResource.apk 签名验证失败" \
-            "Rebuilt OplusWifiResource.apk failed signature verification"
+        error "Rebuilt OplusWifiResource.apk failed signature verification"
         return 1
     fi
     if ! _port::postdata_wifi_bool_true "${signed_apk}"; then
-        error "重编译 APK 的 Wi-Fi 兼容值不是 true" \
-            "Rebuilt APK does not contain the Wi-Fi compatibility value"
+        error "Rebuilt APK does not contain the Wi-Fi compatibility value"
         return 1
     fi
     rebuilt_meta="$(_port::postdata_badging_lines "${signed_apk}")"
     if [[ "${original_meta}" != "${rebuilt_meta}" ]]; then
-        error "RRO manifest/overlay 元数据发生变化，拒绝替换" \
-            "RRO manifest/overlay metadata changed; refusing replacement"
+        error "RRO manifest/overlay metadata changed; refusing replacement"
         return 1
     fi
 
     chmod --reference="${wifi_rro}" "${signed_apk}" 2>/dev/null || true
     cp -p -- "${signed_apk}" "${wifi_rro}" || return 1
-    green "Android 17 OplusWifiResource.apk 修复并签名完成" \
-        "Android 17 OplusWifiResource.apk rebuilt and signed"
+    green "Android 17 OplusWifiResource.apk rebuilt and signed"
     return 0
 }
 _port::stage_patch_teesim() {
@@ -3906,13 +3837,13 @@ _port::repack_partition() {
 
     [[ -d "${img_root}" ]] || return 0
     if [[ ! -f "${fs_config}" || ! -f "${file_contexts}" ]]; then
-        error "缺少 ${pname} 打包配置" "Missing ${pname} packing configuration"
+        error "Missing ${pname} packing configuration"
         return 1
     fi
 
     local thisSize
     thisSize="$(port_tree_size_bytes "${img_root}")" || return 1
-    blue "以[${ptype}]文件系统打包[${pname}.img]" "Packing [${pname}.img] with [${ptype}] filesystem"
+    blue "Packing [${pname}.img] with [${ptype}] filesystem"
 
     chmod 644 "${img_root}/build.prop" "${img_root}/etc/build.prop" 2>/dev/null || true
     python3 bin/fspatch.py "${img_root}" "${fs_config}" || return 1
@@ -3925,30 +3856,29 @@ _port::repack_partition() {
         if ! a17_patch_vendor_context_file \
             "${file_contexts}" \
             "build/diagnostics/a17-compat/originals/vendor-file-contexts"; then
-            error "重打包前最终 vendor_file_contexts 校验失败" \
-                "Final vendor_file_contexts validation failed before repack"
+            error "Final vendor_file_contexts validation failed before repack"
             return 1
         fi
     fi
 
     if [[ "${ptype}" == "EXT" ]]; then
         if ! _port::pack_partition_ext4 "${pname}" "${img_root}" "${fs_config}" "${file_contexts}" "${out_img}" "${thisSize}"; then
-            error "以 [${ptype}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
+            error "Failed to pack [${pname}]"
             return 1
         fi
-        green "成功以 [ext4] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [ext4] format"
+        green "Packing [${pname}.img] successfully with [ext4] format"
     else
         if ! _port::pack_partition_erofs "${pname}" "${img_root}" "${fs_config}" "${file_contexts}" "${out_img}"; then
-            error "以 [${ptype}] 文件系统打包 [${pname}] 分区失败" "Failed to pack [${pname}]"
+            error "Failed to pack [${pname}]"
             return 1
         fi
-        green "成功以 [erofs] 文件系统打包 [${pname}.img]" "Packing [${pname}.img] successfully with [erofs] format"
+        green "Packing [${pname}.img] successfully with [erofs] format"
     fi
 
     if [[ -n "${copy_out_dir}" ]]; then
         mkdir -p "${copy_out_dir}" || return 1
         cp -f -- "${out_img}" "${copy_out_dir}/${pname}.img" || return 1
-        green "已同步 [${pname}.img] -> ${copy_out_dir}/${pname}.img" "Copied [${pname}.img] -> ${copy_out_dir}/${pname}.img"
+        green "Copied [${pname}.img] -> ${copy_out_dir}/${pname}.img"
     fi
 }
 
@@ -3988,7 +3918,7 @@ _port::run_repack_mode() {
     local packed=0
     for part in "${targets[@]}"; do
         if [[ ! -d "build/portrom/images/${part}" ]]; then
-            yellow "跳过不存在的分区目录: build/portrom/images/${part}" "Skipping missing partition dir: build/portrom/images/${part}"
+            yellow "Skipping missing partition dir: build/portrom/images/${part}"
             continue
         fi
         _port::repack_partition "${part}" "${ptype}" "${copy_out_dir}" || return 1
@@ -3996,10 +3926,10 @@ _port::run_repack_mode() {
     done
 
     if [[ "${packed}" -eq 0 ]]; then
-        error "没有找到可打包的分区目录" "No unpacked partition directories found to repack"
+        error "No unpacked partition directories found to repack"
         return 1
     fi
-    green "分区分包完成 (${packed} 个分区)" "Repack complete (${packed} partition(s))"
+    green "Repack complete (${packed} partition(s))"
 }
 
 _port::run_flashable_zip_mode() {

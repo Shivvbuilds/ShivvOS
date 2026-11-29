@@ -93,7 +93,7 @@ fix_permission = {
     }
 
 
-def scan_context(file) -> dict:  # 读取context文件返回一个字典
+def scan_context(file) -> dict:  # Read context file and return a dict
     context = {}
     with open(file, "r", encoding="utf-8") as file_:
         for i in file_.readlines():
@@ -106,7 +106,7 @@ def scan_context(file) -> dict:  # 读取context文件返回一个字典
     return context
 
 
-def scan_dir(folder) -> Generator[Any, Any, Any]:  # 读取解包的目录，返回一个生成器
+def scan_dir(folder) -> Generator[Any, Any, Any]:  # Yield entries from extracted dir
     part_name = os.path.basename(folder)
     allfiles = [
         "/",
@@ -133,13 +133,13 @@ def str_to_selinux(string: str):
     return escape(string).replace("\\-", "-")
 
 
-def context_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
+def context_patch(fs_file, dir_path) -> tuple:  # Compare and patch missing contexts
     new_fs = {}
-    # 定义已修补过的 避免重复修补
+    # Track already patched paths to avoid duplicates
     r_new_fs = {}
     add_new = 0
     print("ContextPatcher: Load origin %d" % (len(fs_file.keys())) + " entries")
-    # 定义默认 SeLinux 标签
+    # Default SELinux context prefix
     if dir_path.endswith("system_dlkm"):
         permission_d = ["u:object_r:system_dlkm_file:s0"]
     elif dir_path.endswith(("odm", "vendor", "vendor_dlkm")):
@@ -147,7 +147,7 @@ def context_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
     else:
         permission_d = ["u:object_r:system_file:s0"]
     for i in scan_dir(os.path.abspath(dir_path)):
-        # 把不可打印字符替换为 *
+        # Replace non-printable/regex chars with escaped literals
         if not i.isprintable():
             tmp = ""
             for c in i:
@@ -157,31 +157,31 @@ def context_patch(fs_file, dir_path) -> tuple:  # 接收两个字典对比
             i = i.replace(" ", "*")
         i = str_to_selinux(i)
 
-        # 🚫 跳过含中文或非 ASCII 的路径（防止 mkfs.erofs 报 Non-ASCII 错）
+        # Skip non-ASCII paths to prevent mkfs.erofs Non-ASCII errors
         if any(ord(ch) > 127 for ch in i):
         # print(f"[Skip] {i} contains non-ASCII characters, skipped.")
            continue
 
         if fs_file.get(i):
-            # 如果已经存在, 直接使用原来的
+            # Reuse existing context if already defined
             new_fs[i] = fs_file[i]
         else:
             permission = None
-            # 确认 i 不为空
+            # Ensure path entry is non-empty
             if r_new_fs.get(i):
                 continue
             if i:
-                # 如果路径符合已定义的内容, 直接将 permission 赋值为对应的值
+                # Apply matched predefined context rule
                 for f in fix_permission.keys():
                     pattern = f.replace("*", ".*")
-                    #print(f"Checking {i} against pattern {pattern}")  # 打印当前检查的路径与模式
+                    #print(f"Checking {i} against pattern {pattern}")  # Print checked path and pattern
                     if i == pattern:
                         permission = [fix_permission[f]]
                         break
                     if match(pattern, i):
                         permission = [fix_permission[f]]
                         break
-                # 如果路径不符合已定义的内容, 尝试从 fs_file 中查找相似的路径
+                # Fallback to finding nearest parent context in fs_file
                 if not permission:
                     for e in fs_file.keys():
                         if (

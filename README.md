@@ -1,55 +1,81 @@
 <div align="center">
 
-# ColorOS 移植项目
+# ShivvOS — SM8250 ColorOS / OxygenOS Porting Toolkit
 
-简体中文&nbsp;&nbsp;|&nbsp;&nbsp;[English](/README_en-US.md)
+Automated Linux & WSL2 build toolkit for porting **ColorOS / OxygenOS (Android 14–17)** onto **Qualcomm Snapdragon 865 / 870 (`SM8250` / `SM8250-AC`)** devices.
 
 </div>
 
-## 项目简介
+## Overview
 
-用于将 ColorOS / OxygenOS 移植到部分一加和 OPPO 设备的自动化工具。仓库覆盖 Android 14–17 代际，但支持情况按分支、机型和底包组合而异；这不代表每个组合都已验证。开始前请确认当前分支、设备代号和 ROM 版本。
+Forked from [toraidl/coloros_port](https://github.com/toraidl/coloros_port) and customized into a single unified CLI (`port.sh` + `functions.sh`) with **SM8250 / SM8250-AC** hardware compatibility fixes, SELinux split-policy precompilation (`secilc`), Camera 5.0 / Audio / IMS HIDL support, and kernel 4.19 runtime workarounds for Android 16/17 ports.
 
-## 目标机型
+> **Scope:** Target compatibility depends on the exact device, base ROM, and port ROM pairing. Check your device codename, partition layout, and base build before flashing.
 
-- 一加 8 系列：OnePlus 8、8 Pro、8T、9R
-- 一加 9 系列：OnePlus 9、9 Pro、9RT
-- OPPO Find X3、Find X3 Pro
+## Supported SM8250 Devices
 
-机型列表表示项目目标范围，不等同于每个分支的完整测试矩阵。
+Only Snapdragon 865 (`SM8250`) and Snapdragon 870 (`SM8250-AC`) devices are listed as targets for this repository:
 
-## 历史测试记录
+| Brand | Device Name | Model / Codename IDs | SoC | Repo Status |
+|---|---|---|---|---|
+| **Realme** | **Realme GT Neo 3T** | `RE54E4L1` / `RMX3371` / `RMX3372` | Snapdragon 870 (`SM8250-AC`) | **Verified (`COS16/OOS16`, Android 17 port)** — Camera 5.0 master filters & sensor configs, AudioEffectCenter, HIDL IMS, SELinux precompiled policy, 4.19 kernel fixes |
+| **Realme** | **Realme GT Neo 2** | `RE5473` / `RE879AL1` / `RMX3370` | Snapdragon 870 (`SM8250-AC`) | `super` partition sizing & device compatibility supported |
+| **OnePlus** | **OnePlus 8** | `OnePlus8` / `IN2010`, `IN2011`, `IN2012`, `IN2013` | Snapdragon 865 (`SM8250`) | Device overlays, `super` sizing & model rules present |
+| **OnePlus** | **OnePlus 8 Pro** | `OnePlus8Pro` / `IN2020`, `IN2021`, `IN2022`, `IN2023` | Snapdragon 865 (`SM8250`) | Device overlays, `super` sizing & model rules present |
+| **OnePlus** | **OnePlus 8T** | `OnePlus8T` / `KB2000`, `KB2001`, `KB2003`, `KB2005` | Snapdragon 865 (`SM8250`) | Device overlays, `super` sizing & A/B / non-A/B handling present |
+| **OnePlus** | **OnePlus 9R** | `OnePlus9R` / `LE2101` | Snapdragon 870 (`SM8250-AC`) | Device OTA/releasetools (`devices/OnePlus9R/`) & `super` sizing present |
+| **OPPO** | **OPPO Find X3** | `OP4E5D` | Snapdragon 870 (`SM8250-AC`) | Device OTA/releasetools (`devices/OP4E5D/`), display panel SELinux fix & `super` sizing present |
 
-以下版本来自旧版项目说明，仅作历史参考，不保证适用于当前分支或所有机型：
+## Key SM8250 / Android 17 Features
 
-- 底包：OnePlus 8T（ColorOS 14.0.0.600）、OnePlus 8（ColorOS IN2010 13.1.190）、OnePlus 8 Pro（ColorOS IN2020 13.1.0.190）
-- 移植包：OnePlus 12（ColorOS 14.0.0.800）、OnePlus Ace 3V（ColorOS 14.0.1.621）
+- **Unified CLI in `port.sh`:** Full ROM porting, targeted partition repacking (`--repack`), flashable zip creation (`--flashable-zip`), and incremental zip updating (`--update-zip`) without external helper scripts.
+- **SELinux & Policy Sync:** Enforcing-ready runtime SELinux fixes (`system_ext` + `vendor`), `toolbox_exec` labeling for `resetprop` / `xeu_toolbox`, and automatic `odm/etc/selinux/precompiled_sepolicy*` + `.sha256` recompilation via `secilc`.
+- **Android 11 Vendor + Android 17 System Bridge:** FCM 5 / VNDK 30 / legacy HAL VINTF compatibility, `ueventd.rc` bridge, HIDL IMS fallback, `qspm` seccomp `renameat2`, and legacy 4.19 kernel fixes (`traced` vsock crash-loop prevention & dead `userdebug` init exec cleanup).
+- **SM8250 Camera, Audio & Smoothness:** GT Neo 3T Camera 5.0 master filters & sensor calibration overlays, 3-cluster `power_profile.xml`, `AudioEffectCenter` / Dolby handling, UI Gaussian blur & touch resampling props.
 
-旧版说明曾报告人脸解锁、屏下指纹、相机、NFC 和自动亮度可用，也记录过 AOD 亮度、语音唤醒、关机充电及有线耳机问题。实际情况可能随机型、分支和 ROM 版本变化；反馈问题时请附上完整的版本信息。
+## Setup & Usage
 
-## 使用方法
-
-在 WSL、Ubuntu、Deepin 等 Linux 环境中操作：
+Run on Ubuntu, Debian/Kali, or WSL2 (`x86_64`):
 
 ```shell
 sudo apt update
-sudo apt install git -y
-git clone https://github.com/toraidl/coloros_port.git
-cd coloros_port
+sudo apt install -y git
+git clone -b COS16/OOS16 https://github.com/Shivvbuilds/ShivvOS.git
+cd ShivvOS
 sudo ./setup.sh
-sudo ./port.sh /path/to/base-rom /path/to/port-rom
 ```
 
-请使用你有权获取的底包和移植包。刷机前备份重要数据，并核对目标设备、分区和刷机方式；操作不当可能导致数据丢失或设备无法启动。请勿在 Issue 中上传完整 ROM、密钥、设备序列号或其他个人数据。
+### Build a Port ROM
 
-## 参与维护
+```shell
+# Full port (extracts base + port ROM, patches, and packs)
+sudo ./port.sh /path/to/base-rom /path/to/port-rom
 
-- [贡献指南](CONTRIBUTING.md)：提交问题和 Pull Request 时需要提供的信息。
-- [维护计划](docs/MAINTENANCE_PLAN.md)：兼容性记录、发布说明和自动化检查的后续计划。
+# Build and stop right after repacking partition images
+sudo ./port.sh --pack-only /path/to/base-rom /path/to/port-rom
 
-## 致谢
+# Repack specific unpacked partitions under build/portrom/images/
+sudo ./port.sh --repack system system_ext vendor odm
 
-本项目使用了以下开源项目的部分或全部内容，感谢这些项目的开发者（排名不分先后）：
+# Build or update a flashable zip
+sudo ./port.sh --flashable-zip --base-zip /path/to/base.zip --out-zip out/rom.zip
+sudo ./port.sh --update-zip out/rom.zip system system_ext vendor odm
+```
+
+> **Note on >100 MB optional archives:** `devices/common/32bit-compatibility.zip` and `devices/common/realme_gesture.zip` exceed GitHub's 100 MB file limit and are excluded in `.gitignore`. When absent on a fresh clone, `port.sh` prints a warning and continues cleanly in 64-bit vendor mode.
+
+## Safety Warning
+
+Use only ROM packages you are authorized to obtain and redistribute. Back up your data before flashing and verify the target device codename, slot layout (`_a` / `_b`), and super partition size. Do not attach full ROM packages, private keys, tokens, or device serial numbers to issues.
+
+## Contributing & Maintenance
+
+- [Contribution Guide](CONTRIBUTING.md)
+- [Maintenance Plan](docs/MAINTENANCE_PLAN.md)
+
+## Credits
+
+Built on top of upstream [toraidl/coloros_port](https://github.com/toraidl/coloros_port) and open-source Android tooling:
 
 - [BypassSignCheck](https://github.com/Weverses/BypassSignCheck) by Weverses
 - [contextpatch](https://github.com/ColdWindScholar/TIK) by ColdWindScholar

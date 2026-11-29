@@ -8,7 +8,7 @@ Automated Linux & WSL2 build toolkit for porting **ColorOS / OxygenOS (Android 1
 
 ## Overview
 
-Forked from [toraidl/coloros_port](https://github.com/toraidl/coloros_port) and customized into a single unified CLI (`port.sh` + `functions.sh`) with **SM8250 / SM8250-AC** hardware compatibility fixes, SELinux split-policy precompilation (`secilc`), Camera 5.0 / Audio / IMS HIDL support, and kernel 4.19 runtime workarounds for Android 16/17 ports.
+Forked from [toraidl/coloros_port](https://github.com/toraidl/coloros_port) and customized into a single unified CLI (`port.sh` + `functions.sh`) with **SM8250 / SM8250-AC** hardware compatibility fixes, SELinux split-policy precompilation (`secilc`), Audio / IMS HIDL support, and kernel 4.19 runtime workarounds for Android 16/17 ports.
 
 > **Scope:** Target compatibility depends on the exact device, base ROM, and port ROM pairing. Check your device codename, partition layout, and base build before flashing.
 
@@ -18,7 +18,7 @@ Only Snapdragon 865 (`SM8250`) and Snapdragon 870 (`SM8250-AC`) devices are list
 
 | Brand | Device Name | Model / Codename IDs | SoC | Repo Status |
 |---|---|---|---|---|
-| **Realme** | **Realme GT Neo 3T** | `RE54E4L1` / `RMX3371` / `RMX3372` | Snapdragon 870 (`SM8250-AC`) | **Verified (`COS16/OOS16`, Android 17 port)** — Camera 5.0 master filters & sensor configs, AudioEffectCenter, HIDL IMS, SELinux precompiled policy, 4.19 kernel fixes |
+| **Realme** | **Realme GT Neo 3T** | `RE54E4L1` / `RMX3371` / `RMX3372` | Snapdragon 870 (`SM8250-AC`) | **Verified (`COS16/OOS16`, Android 17 port)** — AudioEffectCenter, HIDL IMS, SELinux precompiled policy, 4.19 kernel fixes *(dedicated camera fix tracked separately)* |
 | **Realme** | **Realme GT Neo 2** | `RE5473` / `RE879AL1` / `RMX3370` | Snapdragon 870 (`SM8250-AC`) | `super` partition sizing & device compatibility supported |
 | **OnePlus** | **OnePlus 8** | `OnePlus8` / `IN2010`, `IN2011`, `IN2012`, `IN2013` | Snapdragon 865 (`SM8250`) | Device overlays, `super` sizing & model rules present |
 | **OnePlus** | **OnePlus 8 Pro** | `OnePlus8Pro` / `IN2020`, `IN2021`, `IN2022`, `IN2023` | Snapdragon 865 (`SM8250`) | Device overlays, `super` sizing & model rules present |
@@ -31,7 +31,7 @@ Only Snapdragon 865 (`SM8250`) and Snapdragon 870 (`SM8250-AC`) devices are list
 - **Unified CLI in `port.sh`:** Full ROM porting, targeted partition repacking (`--repack`), flashable zip creation (`--flashable-zip`), and incremental zip updating (`--update-zip`) without external helper scripts.
 - **SELinux & Policy Sync:** Enforcing-ready runtime SELinux fixes (`system_ext` + `vendor`), `toolbox_exec` labeling for `resetprop` / `xeu_toolbox`, and automatic `odm/etc/selinux/precompiled_sepolicy*` + `.sha256` recompilation via `secilc`.
 - **Android 11 Vendor + Android 17 System Bridge:** FCM 5 / VNDK 30 / legacy HAL VINTF compatibility, `ueventd.rc` bridge, HIDL IMS fallback, `qspm` seccomp `renameat2`, and legacy 4.19 kernel fixes (`traced` vsock crash-loop prevention & dead `userdebug` init exec cleanup).
-- **SM8250 Camera, Audio & Smoothness:** GT Neo 3T Camera 5.0 master filters & sensor calibration overlays, 3-cluster `power_profile.xml`, `AudioEffectCenter` / Dolby handling, UI Gaussian blur & touch resampling props.
+- **SM8250 Power, Audio & Smoothness:** 3-cluster `power_profile.xml`, `AudioEffectCenter` / Dolby handling, UI Gaussian blur & touch resampling props.
 
 ## Setup & Usage
 

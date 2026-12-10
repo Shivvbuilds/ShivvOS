@@ -2744,10 +2744,55 @@ for f in list(root_path.rglob("VFXController.smali")):
     except Exception as e:
         print(f"  [!] {f}: {e}")
 
+# Fallback getDisplay() on SystemUIApplicationImpl when non-display Application context calls getDisplay()
+app_impl = root_path / "smali" / "classes" / "com" / "android" / "systemui" / "application" / "impl" / "SystemUIApplicationImpl.smali"
+if app_impl.is_file():
+    txt = app_impl.read_text(encoding="utf-8")
+    if ".method public getDisplay()Landroid/view/Display;" not in txt:
+        txt = txt.rstrip() + """
+
+.method public getDisplay()Landroid/view/Display;
+    .locals 2
+
+    :try_start_0
+    invoke-super {p0}, Landroid/content/ContextWrapper;->getDisplay()Landroid/view/Display;
+
+    move-result-object v0
+    :try_end_0
+    .catch Ljava/lang/UnsupportedOperationException; {:try_start_0 .. :try_end_0} :catch_0
+
+    return-object v0
+
+    :catch_0
+    const-string v0, "display"
+
+    invoke-virtual {p0, v0}, Landroid/content/ContextWrapper;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+
+    move-result-object v0
+
+    check-cast v0, Landroid/hardware/display/DisplayManager;
+
+    const/4 v1, 0x0
+
+    invoke-virtual {v0, v1}, Landroid/hardware/display/DisplayManager;->getDisplay(I)Landroid/view/Display;
+
+    move-result-object v0
+
+    return-object v0
+.end method
+"""
+        app_impl.write_text(txt, encoding="utf-8")
+        print("  [+] Patched SystemUIApplicationImpl: added Display 0 fallback for getDisplay().")
+
 EOF_PATCH_SYSTEMUI
     mkdir -p "build/${app_patch_folder}/patched"
-    apk_build tmp/SystemUI "build/${app_patch_folder}/patched/SystemUI.apk" \
-        --artifact SystemUI.apk ${extra_args:-} || exit 1
+    if [[ -f "tmp/$(basename "$targetSystemUI").bak" ]]; then
+        apk_rebuild_keep_res "tmp/$(basename "$targetSystemUI").bak" tmp/SystemUI \
+            "build/${app_patch_folder}/patched/SystemUI.apk" SystemUI.apk || exit 1
+    else
+        apk_build tmp/SystemUI "build/${app_patch_folder}/patched/SystemUI.apk" \
+            --artifact SystemUI.apk ${extra_args:-} || exit 1
+    fi
     cp -p -- "build/${app_patch_folder}/patched/SystemUI.apk" "${targetSystemUI}" || exit 1
     rm -rf "$(dirname "${targetSystemUI}")/oat"
     rm -f "$(dirname "${targetSystemUI}")"/*.prof
@@ -3607,7 +3652,27 @@ EOF_SELINUX_SYSEXT_VENDOR_COMPAT
 (allow priv_app_36 qemu_hw_prop (file (getattr map open read)))
 EOF_SELINUX_RUNTIME_CAM_AVC
     fi
+    if [[ -f "$cil_file" ]] && ! grep -q "SurfaceFlinger FrameBoost ioctl" "$cil_file"; then
+        cat << 'EOF_SELINUX_SF_FRAMEBOOST' >> "$cil_file"
+; --- SurfaceFlinger FrameBoost ioctl (0xde0a) ---
+(allowx surfaceflinger_30_0 proc_frame_boost_sys_ctrl (ioctl file ((range 0xde01 0xde0f))))
+EOF_SELINUX_SF_FRAMEBOOST
+    fi
 done
+
+if [[ -f build/portrom/images/system_ext/etc/selinux/system_ext_mac_permissions.xml ]] && [[ -f otatools/key/testkey.x509.pem ]]; then
+    python3 - << 'EOF_MAC_PERM'
+import base64, re
+pem = open("otatools/key/testkey.x509.pem").read()
+b64 = re.search(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem, re.S).group(1)
+sig_hex = base64.b64decode(b64).hex()
+p = "build/portrom/images/system_ext/etc/selinux/system_ext_mac_permissions.xml"
+txt = open(p, encoding="utf-8").read()
+entry = f'<signer signature="{sig_hex}"><package name="com.android.systemui"><seinfo value="platform"/></package></signer>'
+if entry not in txt:
+    open(p, "w", encoding="utf-8").write(txt.replace("</policy>", entry + "</policy>"))
+EOF_MAC_PERM
+fi
 
 for cil_file in build/portrom/images/vendor/etc/selinux/vendor_sepolicy.cil build/portrom/images/vendor/etc/selinux/vendor_sepolicy_debug.cil; do
     if [[ -f "$cil_file" ]] && ! grep -q "Vendor-side allowx & logspam cleanup" "$cil_file"; then
@@ -3637,16 +3702,20 @@ _port::apply_touch_dolphin_props() {
     for kv in \
         "ro.input.resampling=false" \
         "sys.input.resample.latency=0" \
-        "debug.sf.enable_gl_backpressure=0" \
-        "ro.min_pointer_dur=8" \
+        "debug.sf.enable_gl_backpressure=1" \
+        "debug.sf.disable_backpressure=0" \
+        "debug.sf.oplus.bindbigcore=0" \
+        "ro.oplus.osense.uaf_qos_enable=true" \
+        "ro.oplus.osense.uaf_mfb_enable=true" \
+        "ro.oplus.osense.uaf_multi_rtg_enable=true" \
         "debug.sf.skip_dolphin=true" \
         "debug.ime.lowerfps.allow=false" \
         "vendor.perf.dolphin.enable=false" \
         "vendor.perf.phr.enable=false" \
         "vendor.perf.gpu_jank_detect.enable=false" \
         "vendor.qape.enable.target_fps=false" \
-        "debug.vendor.perf.smart_touch=false" \
-        "debug.vendor.perf.smart_touch.move=false"
+        "debug.vendor.perf.smart_touch=true" \
+        "debug.vendor.perf.smart_touch.move=true"
     do
         k="${kv%%=*}"
         sed -i "/^${k}=/d" "$prop_file"
@@ -3708,6 +3777,106 @@ fi
 # Fix wechat/whatsapp volume isue
 cp -rf build/baserom/images/my_product/etc/audio*.xml build/portrom/images/my_product/etc/
 cp -rf build/baserom/images/my_product/etc/default_volume_tables.xml build/portrom/images/my_product/etc/
+
+# Add Oplus Spatializer (from 12R odm) + spatializer mixPort/routes
+if [[ -f devices/common/spatializer_odm.zip ]]; then
+    blue "Adding Oplus Spatializer libs and tuning into odm..."
+    unzip -o devices/common/spatializer_odm.zip -d build/portrom/images/ >/dev/null
+    python3 - <<'PYEOF'
+from pathlib import Path
+
+fx = Path("build/portrom/images/odm/etc/audio_effects.xml")
+if fx.is_file():
+    s = fx.read_text()
+    if "liboplus_spatializer.so" not in s:
+        s = s.replace(
+            "</libraries>",
+            '        <!-- OPLUS SPATIALIZER -->\n'
+            '        <library name="spatializer" path="liboplus_spatializer.so"/>\n'
+            '        <library name="opupmix" path="liboplusupmixeffect.so"/>\n'
+            '        <!-- OPLUS SPATIALIZER END -->\n    </libraries>',
+            1,
+        )
+    if "de4d6aaf-4e9d-473d-8168-4ce92d50a637" not in s:
+        s = s.replace(
+            "</effects>",
+            '        <!-- OPLUS SPATIALIZER -->\n'
+            '        <effect name="spatializer" library="spatializer" uuid="de4d6aaf-4e9d-473d-8168-4ce92d50a637"/>\n'
+            '        <effect name="oplusupmix" library="opupmix" uuid="7cfe368c-b120-47d5-b795-c8abb13bd381"/>\n'
+            '        <!-- OPLUS SPATIALIZER END -->\n    </effects>',
+            1,
+        )
+    fx.write_text(s)
+
+for apc_path in [
+    "build/portrom/images/my_product/etc/audio_policy_configuration.xml",
+    "build/portrom/images/vendor/etc/audio/audio_policy_configuration.xml",
+]:
+    apc = Path(apc_path)
+    if not apc.is_file():
+        continue
+    s = apc.read_text()
+    if "AUDIO_OUTPUT_FLAG_SPATIALIZER" not in s:
+        # Insert spatializer mixPort right after deep_buffer mixPort
+        import re
+        s = re.sub(
+            r'(<mixPort name="deep_buffer"[^>]*>.*?</mixPort>)',
+            r'\1\n'
+            r'                <mixPort name="spatializer" role="source"\n'
+            r'                        flags="AUDIO_OUTPUT_FLAG_SPATIALIZER">\n'
+            r'                    <profile name="" format="AUDIO_FORMAT_PCM_FLOAT"\n'
+            r'                             samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>\n'
+            r'                </mixPort>',
+            s,
+            count=1,
+            flags=re.DOTALL,
+        )
+        for src in [
+            'sources="primary output,deep_buffer,direct_pcm,compressed_offload,voip_rx"/>',
+            'sources="primary output,deep_buffer,direct_pcm,compressed_offload,voip_rx,hifi_playback"/>',
+            'sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out"/>',
+            'sources="primary output,raw,deep_buffer,direct_pcm,compressed_offload,voip_rx,mmap_no_irq_out,hifi_playback"/>',
+        ]:
+            s = s.replace(src, src[:-3] + ',spatializer"/>')
+        apc.write_text(s)
+PYEOF
+fi
+
+# Wi-Fi idle/multicast battery optimization (QCA WCNSS_qcom_cfg.ini)
+for wifi_cfg in \
+    build/portrom/images/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini \
+    build/portrom/images/vendor/etc/wifi/WCNSS_qcom_cfg.ini; do
+    if [[ -f "$wifi_cfg" ]]; then
+        python3 - "$wifi_cfg" <<'PYEOF'
+import sys, re
+from pathlib import Path
+p = Path(sys.argv[1])
+s = p.read_text()
+s = re.sub(r'^gEnablePowerSaveOffload=1\b', 'gEnablePowerSaveOffload=2', s, flags=re.M)
+add = []
+if not re.search(r'^gEnableSuspend=', s, flags=re.M):
+    add.append('gEnableSuspend=3')
+if not re.search(r'^McastBcastFilter=', s, flags=re.M):
+    add.append('McastBcastFilter=3')
+if add:
+    block = "\n".join(add) + "\n\nEND"
+    if re.search(r'^END\b', s, flags=re.M):
+        s = re.sub(r'^END\b', block, s, count=1, flags=re.M)
+    else:
+        s = s.rstrip() + "\n" + "\n".join(add) + "\n"
+p.write_text(s)
+PYEOF
+    fi
+done
+
+# Disable aggressive background cellular advanced scan for 5G battery savings
+if [[ -f build/portrom/images/vendor/build.prop ]]; then
+    if grep -q '^persist.vendor.radio.enableadvancedscan=' build/portrom/images/vendor/build.prop; then
+        sed -i 's/^persist.vendor.radio.enableadvancedscan=.*/persist.vendor.radio.enableadvancedscan=false/' build/portrom/images/vendor/build.prop
+    else
+        echo 'persist.vendor.radio.enableadvancedscan=false' >> build/portrom/images/vendor/build.prop
+    fi
+fi
 if [[ -d build/baserom/images/my_product/etc/breenospeech2 ]];then
     cp -rf build/baserom/images/my_product/etc/breenospeech2/* build/portrom/images/my_product/etc/breenospeech2/
 fi
@@ -4324,6 +4493,51 @@ else
     if [[ -d "${base_oplus_camera_dir}" ]] && [[ -d "${port_oplus_camera_dir}" ]];then
         rm -rf "$port_oplus_camera_dir"/* 
         cp -rf "$base_oplus_camera_dir"/* "$port_oplus_camera_dir"/
+        # Enable Live Photo on 6GB RAM in OplusCamera.apk (inject live_photo in photo_mode + Util.w0() fallback)
+        if [[ -f "${port_oplus_camera_dir}/OplusCamera.apk" ]]; then
+            blue "Patching OplusCamera.apk for 6GB RAM Live Photo..."
+            rm -rf /tmp/cam_live_patch && mkdir -p /tmp/cam_live_patch
+            unzip -o -j "${port_oplus_camera_dir}/OplusCamera.apk" classes.dex classes12.dex -d /tmp/cam_live_patch >/dev/null
+            java -jar bin/apktool/baksmali-3.0.5.jar d --debug-info false /tmp/cam_live_patch/classes.dex -o /tmp/cam_live_patch/c1
+            java -jar bin/apktool/baksmali-3.0.5.jar d --debug-info false /tmp/cam_live_patch/classes12.dex -o /tmp/cam_live_patch/c12
+            python3 - <<'PYEOF'
+from pathlib import Path
+p1 = Path("/tmp/cam_live_patch/c1/ub/x0.smali")
+if p1.is_file():
+    s1 = p1.read_text()
+    old1 = '    invoke-virtual {v5, v1}, Lcom/oplus/ocs/camera/config/FeatureConfigureAdapter;->getFeatureInfoList(I)Ljava/util/Set;\n\n    move-result-object v10\n\n    const-string v1, "FeatureManager"'
+    new1 = '    invoke-virtual {v5, v1}, Lcom/oplus/ocs/camera/config/FeatureConfigureAdapter;->getFeatureInfoList(I)Ljava/util/Set;\n\n    move-result-object v10\n\n    const-string v1, "photo_mode"\n\n    invoke-virtual {v1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n    move-result v1\n\n    if-eqz v1, :cond_live_skip\n\n    new-instance v1, Ljava/util/HashSet;\n\n    invoke-direct {v1, v10}, Ljava/util/HashSet;-><init>(Ljava/util/Collection;)V\n\n    const-string v5, "com.oplus.camera.feature.live_photo"\n\n    invoke-interface {v1, v5}, Ljava/util/Set;->add(Ljava/lang/Object;)Z\n\n    move-object v10, v1\n\n    :cond_live_skip\n    const-string v1, "FeatureManager"'
+    if old1 in s1:
+        p1.write_text(s1.replace(old1, new1, 1))
+p12 = Path("/tmp/cam_live_patch/c12/fn/e0.smali")
+if p12.is_file():
+    s12 = p12.read_text()
+    old12 = '    if-eqz v4, :cond_46\n\n    if-nez v0, :cond_3c\n\n    if-eqz v2, :cond_46\n\n    :cond_3c\n    invoke-interface {p0}, Lcom/oplus/camera/e6;->I0()Landroid/app/Activity;\n\n    invoke-static {}, Lcom/oplus/camera/util/Util;->e0()Z\n\n    move-result p0\n\n    if-eqz p0, :cond_46'
+    new12 = '    if-eqz v4, :cond_46\n\n    invoke-interface {p0}, Lcom/oplus/camera/e6;->I0()Landroid/app/Activity;\n\n    invoke-static {}, Lcom/oplus/camera/util/Util;->e0()Z\n\n    move-result p0\n\n    if-nez p0, :cond_47\n\n    invoke-static {}, Lcom/oplus/camera/util/Util;->w0()Z\n\n    move-result p0\n\n    if-eqz p0, :cond_46\n\n    :cond_47'
+    if old12 in s12:
+        p12.write_text(s12.replace(old12, new12, 1))
+PYEOF
+            java -jar bin/apktool/smali-3.0.5.jar a /tmp/cam_live_patch/c1 -o /tmp/cam_live_patch/classes_new.dex
+            java -jar bin/apktool/smali-3.0.5.jar a /tmp/cam_live_patch/c12 -o /tmp/cam_live_patch/classes12_new.dex
+            python3 - "${port_oplus_camera_dir}/OplusCamera.apk" <<'PYEOF'
+import sys, zipfile
+src = sys.argv[1]
+out = "/tmp/cam_live_patch/OplusCamera_unaligned.apk"
+d1 = open("/tmp/cam_live_patch/classes_new.dex", "rb").read()
+d12 = open("/tmp/cam_live_patch/classes12_new.dex", "rb").read()
+with zipfile.ZipFile(src) as zs, zipfile.ZipFile(out, "w") as zo:
+    for info in zs.infolist():
+        ni = zipfile.ZipInfo(info.filename, info.date_time)
+        ni.compress_type = info.compress_type
+        ni.external_attr = info.external_attr
+        data = d1 if info.filename == "classes.dex" else (d12 if info.filename == "classes12.dex" else zs.read(info.filename))
+        zo.writestr(ni, data)
+PYEOF
+            otatools/bin/zipalign -f -p 4 /tmp/cam_live_patch/OplusCamera_unaligned.apk "${port_oplus_camera_dir}/OplusCamera.apk.patched"
+            python3 bin/apk_copy_sigblock.py "${port_oplus_camera_dir}/OplusCamera.apk" "${port_oplus_camera_dir}/OplusCamera.apk.patched"
+            mv -f "${port_oplus_camera_dir}/OplusCamera.apk.patched" "${port_oplus_camera_dir}/OplusCamera.apk"
+            rm -rf /tmp/cam_live_patch
+        fi
         cp -rf build/baserom/images/my_product/product_overlay/framework/* build/portrom/images/my_product/product_overlay/framework/
     fi
  fi
@@ -4893,7 +5107,8 @@ early = (
     "on post-fs\n"
     "    setprop sys.input.resample.latency 0\n"
     "    setprop debug.sf.skip_dolphin true\n"
-    "    setprop debug.sf.enable_gl_backpressure 0\n"
+    "    setprop debug.sf.enable_gl_backpressure 1\n"
+    "    setprop debug.sf.disable_backpressure 0\n"
     "    setprop debug.ime.lowerfps.allow false\n\n"
 )
 if "on post-fs\n" not in txt:
@@ -4905,8 +5120,22 @@ blocked_prefixes = (
     "    exec u:r:init:s0 root root -- /system/bin/settings ",
     "    exec u:r:init:s0 root root -- /system/bin/pm disable-user ",
     "    exec u:r:init:s0 root root -- /system/bin/cmd role ",
+    "    exec u:r:init:s0 root root -- /system_ext/xbin/resetprop persist.sys.oplus.nandswap",
+    "    exec u:r:init:s0 root root -- /system_ext/xbin/resetprop persist.sys.oplus.hybridswap_app_memcg",
 )
 txt = "\n".join(line for line in txt.splitlines() if not line.startswith(blocked_prefixes)) + "\n"
+# Enforce 6GB RAM LMKD/VM profile so cached apps trim earlier (~1.5GB+ free) without over-swapping
+txt = txt.replace("write /proc/sys/vm/vfs_cache_pressure 50", "write /proc/sys/vm/vfs_cache_pressure 80")
+txt = txt.replace("write /dev/cpuctl/systemui/cpu.uclamp.min 20.00", "write /dev/cpuctl/systemui/cpu.uclamp.min 10.00")
+txt = txt.replace("write /dev/cpuctl/display/cpu.uclamp.min 20.00", "write /dev/cpuctl/display/cpu.uclamp.min 10.00")
+if "sys.lmk.minfree_levels" not in txt:
+    lmk_block = (
+        "    write /proc/sys/vm/extra_free_kbytes 98304\n"
+        "    exec u:r:init:s0 root root -- /system_ext/xbin/resetprop sys.lmk.minfree_levels 18432:0,23040:100,27648:200,32256:250,262144:900,393216:950\n"
+        "    setprop lmkd.reinit 1\n"
+    )
+    txt = txt.replace("    write /proc/sys/vm/dirty_background_ratio 5\n", "    write /proc/sys/vm/dirty_background_ratio 5\n" + lmk_block)
+    txt = txt.replace("    write /proc/sys/vm/direct_swappiness 60\n", "    write /proc/sys/vm/direct_swappiness 60\n    write /proc/sys/vm/vfs_cache_pressure 80\n" + lmk_block)
 open(p, "w", encoding="utf-8").write(txt)
 EOF_XEU_TOUCH
         fi
@@ -4932,6 +5161,10 @@ EOF_XEU_TOUCH
 
     # Also set touch/Dolphin/IME props in system_ext/etc/build.prop so init loads them before SurfaceFlinger
     _port::apply_touch_dolphin_props "build/portrom/images/system_ext/etc/build.prop"
+    if [[ -f "build/portrom/images/system_ext/etc/build.prop" ]]; then
+        sed -i '/^ro\.lmk\.limit_killing_array_kb=/d;/^ro\.sys\.fw\.bg_apps_limit=/d' build/portrom/images/system_ext/etc/build.prop
+        printf 'ro.lmk.limit_killing_array_kb=1572864,1572864,1572864,1572864,1572864,1572864,1572864\nro.sys.fw.bg_apps_limit=24\n' >> build/portrom/images/system_ext/etc/build.prop
+    fi
 
     # -------------------------------------------------------------
     # 2.3 Fix Incoming SMS Reception on ColorOS 17 (disable modem poweron optimization)
@@ -4939,6 +5172,9 @@ EOF_XEU_TOUCH
     if [[ -f "build/portrom/images/system_ext/etc/build.prop" ]]; then
         blue "Fixing ColorOS 17 incoming SMS reception (persist.vendor.radio.poweron_opt=0)..."
         sed -i 's/persist.vendor.radio.poweron_opt=1/persist.vendor.radio.poweron_opt=0/g' build/portrom/images/system_ext/etc/build.prop
+    fi
+    if [[ -f "build/portrom/images/my_product/etc/sysconfig/facebook_sysconfig.xml" ]]; then
+        printf '<?xml version="1.0" encoding="utf-8"?>\n<config>\n</config>\n' > build/portrom/images/my_product/etc/sysconfig/facebook_sysconfig.xml
     fi
 
     # -------------------------------------------------------------
@@ -5050,8 +5286,8 @@ fi
 
     # OSense background swap thrashing fix (reduce standby battery drain & direct reclaim freeze):
     if [[ -f build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml ]]; then
-        sed -i 's/<item name="swap\.switch" type="bool" value="true"\/>/<item name="swap\.switch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
-        sed -i 's/<item name="swap\.nandSwitch" type="bool" value="true"\/>/<item name="swap\.nandSwitch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
+        sed -i 's/<item name="switch" type="bool" value="true"\/>/<item name="switch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
+        sed -i 's/<item name="nandSwitch" type="bool" value="true"\/>/<item name="nandSwitch" type="bool" value="false"\/>/g' build/portrom/images/my_stock/etc/extension/sys_osense_memory_config.xml
         blue "Optimized OSense memory policy: disabled idle swap thrashing"
     fi
 
@@ -5068,12 +5304,22 @@ fi
         ln -sf /system/etc/permissions/com.android.hotwordenrollment.common.util.xml build/portrom/images/my_product/etc/permissions/com.android.hotwordenrollment.common.util.xml 2>/dev/null || true
     fi
     if [[ -f build/portrom/images/system/system/etc/init/hw/init.rc ]]; then
-        # Blur & compositor smoothness: pin SurfaceFlinger, display, and window frames to Big/Prime cores (4-7)
-        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/display/cpus#write /dev/cpuset/display/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
-        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/sf/cpus#write /dev/cpuset/sf/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
-        sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/foreground_window/cpus#write /dev/cpuset/foreground_window/cpus 4-7#g' build/portrom/images/system/system/etc/init/hw/init.rc
-        # Standby power & EAS: foreground keeps full 0-7 access for EAS scaling; restrict throttled tasks to Little cores (0-3)
+        # Standby power & EAS: display/sf/foreground_window keep 0-7 access for uclamp+EAS placement; restrict throttled tasks to Little cores (0-3)
+        sed -i 's#write /dev/cpuset/display/cpus 4-7#copy /dev/cpuset/cpus /dev/cpuset/display/cpus#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#write /dev/cpuset/sf/cpus 4-7#copy /dev/cpuset/cpus /dev/cpuset/sf/cpus#g' build/portrom/images/system/system/etc/init/hw/init.rc
+        sed -i 's#write /dev/cpuset/foreground_window/cpus 4-7#copy /dev/cpuset/cpus /dev/cpuset/foreground_window/cpus#g' build/portrom/images/system/system/etc/init/hw/init.rc
         sed -i 's#copy /dev/cpuset/cpus /dev/cpuset/restricted/cpus#write /dev/cpuset/restricted/cpus 0-3#g' build/portrom/images/system/system/etc/init/hw/init.rc
+    fi
+    # 12R-style perf-hal: disable generic QTI 0x00001081 0xFFF launch boosts so ORMS/uclamp handle boosts without double-boosting
+    if [[ -f build/portrom/images/vendor/etc/perf/perfboostsconfig.xml ]]; then
+        python3 - << 'EOF_PERFBOOST'
+p = "build/portrom/images/vendor/etc/perf/perfboostsconfig.xml"
+txt = open(p, encoding="utf-8").read()
+import re
+txt = re.sub(r'(Id="0x00001081"\s+Type="(?:1|3|6)"\s+Enable=")true(")', r'\g<1>false\g<2>', txt)
+txt = re.sub(r'(Id="0x00001083"\s+Enable=")true(")', r'\g<1>false\g<2>', txt)
+open(p, "w", encoding="utf-8").write(txt)
+EOF_PERFBOOST
     fi
     if [[ $base_product_device == "OP4E3F" ]];then
         # Fix Find X3 Pro brightness

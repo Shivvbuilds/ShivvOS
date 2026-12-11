@@ -3877,6 +3877,42 @@ if [[ -f build/portrom/images/vendor/build.prop ]]; then
         echo 'persist.vendor.radio.enableadvancedscan=false' >> build/portrom/images/vendor/build.prop
     fi
 fi
+# Fix kona schedutil rate limits, predictive load, above_hispeed_delay, and 2.84GHz Prime cap at vendor source
+if [[ -f build/portrom/images/vendor/bin/init.qcom.post_boot.sh ]]; then
+    python3 - << 'EOF_KONA_POSTBOOT'
+p = "build/portrom/images/vendor/bin/init.qcom.post_boot.sh"
+txt = open(p, encoding="utf-8").read()
+idx = txt.find('\t"kona")')
+if idx != -1:
+    end = txt.find("\t;;", idx)
+    seg = txt[idx:end]
+    seg = seg.replace("echo 0 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us", "echo 5000 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us")
+    seg = seg.replace("echo 0 > /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us", "echo 10000 > /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us")
+    seg = seg.replace("echo 0 > /sys/devices/system/cpu/cpufreq/policy7/schedutil/down_rate_limit_us", "echo 10000 > /sys/devices/system/cpu/cpufreq/policy7/schedutil/down_rate_limit_us")
+    for pol in ("policy0", "policy4", "policy7"):
+        seg = seg.replace(f"echo 0 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/up_rate_limit_us", f"echo 1000 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/up_rate_limit_us")
+        seg = seg.replace(f"echo 1 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/pl", f"echo 0 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/pl")
+        seg = seg.replace(f"echo 0 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/above_hispeed_delay", f"echo 19000 > /sys/devices/system/cpu/cpufreq/{pol}/schedutil/above_hispeed_delay")
+    if "policy7/scaling_max_freq" not in seg:
+        seg = seg.replace(
+            "echo 0 > /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl",
+            "echo 0 > /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl\n\tchmod 0644 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq\n\techo 2841600 > /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq\n\tchmod 0444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq",
+        )
+    open(p, "w", encoding="utf-8").write(txt[:idx] + seg + txt[end:])
+EOF_KONA_POSTBOOT
+fi
+# Prevent stuck perfd scroll/drag boosts (add 250ms timeout) & trim rotation boost timeouts
+if [[ -f build/portrom/images/vendor/etc/perf/perfboostsconfig.xml ]]; then
+    python3 - << 'EOF_PERF_BOOSTS'
+p = "build/portrom/images/vendor/etc/perf/perfboostsconfig.xml"
+txt = open(p, encoding="utf-8").read()
+txt = txt.replace('Id="0x00001080" Type="1" Enable="true" Target="kona"', 'Id="0x00001080" Type="1" Enable="true" Timeout="250" Target="kona"')
+txt = txt.replace('Id="0x00001087" Type="1" Enable="true" Timeout="0" Target="kona"', 'Id="0x00001087" Type="1" Enable="true" Timeout="250" Target="kona"')
+txt = txt.replace('Id="0x00001089" Enable="true" Timeout="1500" Target="kona"', 'Id="0x00001089" Enable="true" Timeout="500" Target="kona"')
+txt = txt.replace('Id="0x00001090" Enable="true" Timeout="1000" Target="kona"', 'Id="0x00001090" Enable="true" Timeout="400" Target="kona"')
+open(p, "w", encoding="utf-8").write(txt)
+EOF_PERF_BOOSTS
+fi
 if [[ -d build/baserom/images/my_product/etc/breenospeech2 ]];then
     cp -rf build/baserom/images/my_product/etc/breenospeech2/* build/portrom/images/my_product/etc/breenospeech2/
 fi
@@ -5128,6 +5164,47 @@ txt = "\n".join(line for line in txt.splitlines() if not line.startswith(blocked
 txt = txt.replace("write /proc/sys/vm/vfs_cache_pressure 50", "write /proc/sys/vm/vfs_cache_pressure 80")
 txt = txt.replace("write /dev/cpuctl/systemui/cpu.uclamp.min 20.00", "write /dev/cpuctl/systemui/cpu.uclamp.min 10.00")
 txt = txt.replace("write /dev/cpuctl/display/cpu.uclamp.min 20.00", "write /dev/cpuctl/display/cpu.uclamp.min 10.00")
+# Lock schedutil rate limits / pl=0 / above_hispeed_delay=19000 / Prime 2.84GHz cap against perfd/urcc overrides
+txt = txt.replace("schedutil/up_rate_limit_us 500", "schedutil/up_rate_limit_us 1000")
+txt = txt.replace("policy7/schedutil/hispeed_load 85", "policy7/schedutil/hispeed_load 90")
+if "policy7/scaling_max_freq\n" not in txt and "policy7/schedutil/pl 0\n" in txt:
+    sched_unlock = (
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy0/schedutil/pl\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy4/schedutil/pl\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy7/schedutil/up_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy7/schedutil/down_rate_limit_us\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy0/schedutil/above_hispeed_delay\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy4/schedutil/above_hispeed_delay\n"
+        "    chmod 0644 /sys/devices/system/cpu/cpufreq/policy7/schedutil/above_hispeed_delay\n"
+    )
+    txt = txt.replace("    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us 1000\n", sched_unlock + "    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us 1000\n")
+    sched_lock = (
+        "    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/above_hispeed_delay 19000\n"
+        "    write /sys/devices/system/cpu/cpufreq/policy0/schedutil/pl 0\n"
+        "    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/above_hispeed_delay 19000\n"
+        "    write /sys/devices/system/cpu/cpufreq/policy4/schedutil/pl 0\n"
+        "    write /sys/devices/system/cpu/cpufreq/policy7/schedutil/above_hispeed_delay 19000\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy7/scaling_max_freq\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy0/schedutil/pl\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy4/schedutil/pl\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy0/schedutil/up_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy4/schedutil/up_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy7/schedutil/up_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy0/schedutil/down_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy4/schedutil/down_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy7/schedutil/down_rate_limit_us\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy0/schedutil/above_hispeed_delay\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy4/schedutil/above_hispeed_delay\n"
+        "    chmod 0444 /sys/devices/system/cpu/cpufreq/policy7/schedutil/above_hispeed_delay\n"
+    )
+    txt = txt.replace("    write /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl 0\n", "    write /sys/devices/system/cpu/cpufreq/policy7/schedutil/pl 0\n" + sched_lock)
 if "sys.lmk.minfree_levels" not in txt:
     lmk_block = (
         "    write /proc/sys/vm/extra_free_kbytes 98304\n"
